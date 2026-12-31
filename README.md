@@ -1,8 +1,9 @@
-# BirdBuddy Login
+# BirdBuddy
 
-A mobile-friendly Flask sign-in app with a SQLite user table, server-side form
-validation, CSRF protection, password hashing, and secure Flask-Login sessions.
-The interface uses a forest-green, cream, and white palette.
+A mobile-friendly Flask app with SQLite user accounts, a personal sightings
+dashboard, validated sign-up and sign-in forms, CSRF protection, password
+hashing, and secure sessions. The interface uses a forest-green, cream, and
+white palette.
 
 ## Requirements
 
@@ -17,13 +18,45 @@ py -m venv .venv
 pip install -r requirements.txt
 $env:SECRET_KEY = (py -c "import secrets; print(secrets.token_hex(32))")
 flask --app app init-db
-flask --app app create-user
 flask --app app run
 ```
 
-Open <http://127.0.0.1:5000/login>. The `create-user` command prompts for an
-email and a password (minimum 12 characters); passwords are stored as hashes.
-There is no public registration or built-in demo account.
+Open <http://127.0.0.1:5000/signup> to create an account, or
+<http://127.0.0.1:5000/login> to sign in. Sign-up requires a name, a valid
+email address, and a password of at least 12 characters. Email addresses are
+normalized and unique. Passwords are stored as hashes. The optional
+`create-user` command prompts for a name, email, and password.
+
+## Password reset email
+
+The login page's **Forgot password?** link sends a reset link by SMTP. Configure
+`MAIL_SERVER`, `MAIL_PORT`, `MAIL_DEFAULT_SENDER`, `MAIL_USE_TLS`, and either
+both `MAIL_USERNAME`/`MAIL_PASSWORD` or neither. Use port 587 with STARTTLS
+(the default), or set `MAIL_USE_TLS=false` and `MAIL_USE_SSL=true` for implicit
+TLS (commonly port 465). Reset links expire after one hour and can only be used
+once. The request response does not reveal whether an email belongs to an
+account; delivery failures are recorded in the application log.
+
+In production, set `APP_ENV=production` and `PUBLIC_BASE_URL` to the app's
+HTTPS origin (for example `https://birds.example.com`). Production startup
+requires SMTP settings and HTTPS reset links. Keep mail credentials and the
+secret key outside source control.
+
+If upgrading a database created by an earlier version, run
+`flask --app app init-db` once before starting the server; it adds the name
+and password-reset nonce columns, and uses each existing email's local part
+as a starting display name.
+
+The public homepage is available at <http://127.0.0.1:5000/>.
+
+## Dashboard
+
+After signing in, the dashboard reads sightings belonging to that user from
+SQLite. It shows the total number of sightings, case-insensitive distinct
+identified species, and the six most recent sightings. Use **Log a sighting**
+to save a species name and optional note; leave the species blank for an
+unidentified bird. New databases get the `sighting` table through
+`flask --app app init-db`. Empty dashboards show guidance instead of sample data.
 
 ## Configuration
 

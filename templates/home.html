@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+
+{% block title %}BirdBuddy | Make room for wonder{% endblock %}
+
+{% block content %}
+<div class="home-page">
+  <header class="home-header">
+    <div class="home-nav-shell">
+      {% include "_brand.html" %}
+      <nav class="desktop-nav" aria-label="Main navigation">
+        <a href="#features">Discover</a>
+        <a href="#about">Our approach</a>
+        {% if current_user.is_authenticated %}
+          <a class="nav-primary" href="{{ url_for('dashboard') }}">My space</a>
+          <form method="post" action="{{ url_for('logout') }}" class="nav-logout">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit">Sign out</button>
+          </form>
+        {% else %}
+          <a href="{{ url_for('login') }}">Sign in</a>
+          <a class="nav-primary" href="{{ url_for('signup') }}">Get started</a>
+        {% endif %}
+      </nav>
+      <button class="menu-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="mobile-nav" data-nav-toggle>
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </div>
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile navigation" data-mobile-nav hidden>
+      <a href="#features">Discover</a>
+      <a href="#about">Our approach</a>
+      {% if current_user.is_authenticated %}
+        <a href="{{ url_for('dashboard') }}">My space</a>
+        <form method="post" action="{{ url_for('logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit">Sign out</button>
+        </form>
+      {% else %}
+        <a href="{{ url_for('login') }}">Sign in</a>
+        <a class="mobile-primary" href="{{ url_for('signup') }}">Get started</a>
+      {% endif %}
+    </nav>
+  </header>
+
+  <main>
+    <section class="home-hero" aria-labelledby="home-title">
+      <div class="home-hero-inner">
+        <div class="hero-copy">
+          <p class="hero-eyebrow"><span aria-hidden="true"></span> A LITTLE MORE NATURE, EVERY DAY</p>
+          <h1 id="home-title">Make room for <em>wonder.</em></h1>
+          <p class="hero-description">Get to know the birds around you, keep the small moments close, and make your backyard a place they love to visit.</p>
+          <div class="hero-actions">
+            {% if current_user.is_authenticated %}
+              <a class="hero-primary" href="{{ url_for('dashboard') }}">Go to your space <span aria-hidden="true">→</span></a>
+            {% else %}
+              <a class="hero-primary" href="{{ url_for('signup') }}">Get started <span aria-hidden="true">→</span></a>
+              <a class="hero-secondary" href="{{ url_for('login') }}">I already have an account</a>
+            {% endif %}
+          </div>
+          <p class="hero-footnote">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 17s-6.5-3.7-6.5-8.1A3.5 3.5 0 0 1 10 6.7a3.5 3.5 0 0 1 6.5 2.2C16.5 13.3 10 17 10 17Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+            Made for curious minds and quiet mornings.
+          </p>
+        </div>
+
+        <div class="hero-art" role="img" aria-label="A peaceful garden at golden hour, with a bird perched on a branch">
+          <div class="art-sun"></div>
+          <div class="art-hill art-hill-back"></div>
+          <div class="art-hill art-hill-front"></div>
+          <svg class="art-branch" viewBox="0 0 340 300" fill="none" aria-hidden="true">
+            <path d="M59 278C128 220 171 162 226 70" stroke="#486b4d" stroke-width="7" stroke-linecap="round"/>
+            <path d="M151 176C106 163 90 132 92 101c34 7 61 29 59 75ZM193 117c2-42 28-68 57-79 7 34-4 64-50 86ZM124 215c-42-2-70 18-88 45 34 14 67 5 94-36Z" fill="#728c61"/>
+            <path d="M224 73c25-25 50-25 72-13-14 21-35 28-67 19M200 119c-2-23 7-40 24-53" stroke="#486b4d" stroke-width="4" stroke-linecap="round"/>
+          </svg>
+          <svg class="art-bird" viewBox="0 0 110 86" fill="none" aria-hidden="true">
+            <path d="M19 54c5-22 24-37 47-37 13 0 23 5 30 14-13 0-22 7-27 17 12 3 19 11 22 21-14-6-28-6-42 0-15 6-29 1-30-15Z" fill="#244b3a"/>
+            <path d="M61 49c-6-15-17-21-30-22 7 17 15 26 28 31M81 63l12 9M46 69l-4 9" stroke="#d4cb9c" stroke-width="3" stroke-linecap="round"/>
+            <circle cx="79" cy="33" r="2.5" fill="#f5f2e9"/>
+          </svg>
+          <div class="art-note">
+            <span class="note-icon" aria-hidden="true">✦</span>
+            <span><strong>Pause. Look closer.</strong><small>There’s a whole world outside.</small></span>
+          </div>
+          <span class="art-label">A quieter kind of discovery</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="feature-section" id="features" aria-labelledby="feature-title">
+      <div class="feature-inner">
+        <div class="section-heading">
+          <p class="section-eyebrow">YOUR BACKYARD, REIMAGINED</p>
+          <h2 id="feature-title">Small moments. <span>Closer to home.</span></h2>
+          <p>Birdwatching isn’t about going far. It’s about noticing what’s already near.</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-icon feature-icon-sage" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none"><path d="M24.8 5.8C14 6 8.2 9.3 7 15c-.8 4 2.1 7.4 6 7.2 4.7-.2 7.5-5 6.7-9.6 2-.9 3.8-2.9 5.1-6.8Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M5 27c3.5-6.2 8-10.4 14-13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            </div>
+            <p class="feature-number">01 / NOTICE</p>
+            <h3>Spot the familiar.</h3>
+            <p>Keep a little record of the winged visitors that turn an ordinary day into something special.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon feature-icon-cream" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none"><path d="M6 25.5c6.3-1.2 9.5-5.8 9.5-13.8 0-2.7-.3-4.9-.8-6.2C9.4 9 6.4 14.6 6 25.5Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M26 25.5c-6.3-1.2-9.5-5.8-9.5-13.8 0-2.7.3-4.9.8-6.2C22.6 9 25.6 14.6 26 25.5ZM8 27h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+            <p class="feature-number">02 / LEARN</p>
+            <h3>Get to know your guests.</h3>
+            <p>Follow your curiosity and discover the little details that make each local bird unique.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon feature-icon-gold" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none"><path d="M16 26V14M16 20c-5.5 0-9-3.1-9-8 5.8 0 9 3.1 9 8ZM16 16c0-5.3 3.1-8.5 8.5-9 0 5.8-3 9-8.5 9Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 26h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            </div>
+            <p class="feature-number">03 / MAKE ROOM</p>
+            <h3>Welcome a little more wild.</h3>
+            <p>Find thoughtful inspiration for a garden that offers birds a place to rest, feed, and feel at home.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing-section" id="about">
+      <div class="closing-inner">
+        <p class="section-eyebrow">YOUR NEXT FAVORITE MOMENT IS OUT THERE</p>
+        <h2>All it takes is a moment<br>to <em>look up.</em></h2>
+        {% if current_user.is_authenticated %}
+          <a class="hero-primary" href="{{ url_for('dashboard') }}">Go to your space <span aria-hidden="true">→</span></a>
+        {% else %}
+          <a class="hero-primary" href="{{ url_for('signup') }}">Join BirdBuddy <span aria-hidden="true">→</span></a>
+        {% endif %}
+      </div>
+    </section>
+  </main>
+
+  <footer class="home-footer">
+    <div class="home-footer-inner">
+      {% include "_brand.html" %}
+      <p>Made for the love of little things.</p>
+      {% if current_user.is_authenticated %}
+        <a href="{{ url_for('dashboard') }}">My space</a>
+      {% else %}
+        <a href="{{ url_for('login') }}">Sign in</a>
+      {% endif %}
+    </div>
+  </footer>
+</div>
+{% endblock %}

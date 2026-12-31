@@ -1,10 +1,13 @@
 import os
+import re
+import time
 
 os.environ.setdefault("SECRET_KEY", "test-only-secret-key-that-is-not-for-production")
 
 import pytest
+from itsdangerous import URLSafeTimedSerializer
 
-from app import User, create_app, db
+from app import Sighting, User, create_app, db
 from werkzeug.security import check_password_hash, generate_password_hash
 
 
@@ -44,6 +47,81 @@ def test_login_page_has_form_and_password_reveal(client):
     assert b'name="email"' in response.data
     assert b'name="password"' in response.data
     assert b"data-password-toggle" in response.data
+    assert b'href="/signup"' in response.data
+    assert b'href="/forgot-password"' in response.data
+
+
+def test_homepage_has_navigation_and_responsive_feature_cards(client):
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert b"BirdBuddy" in response.data
+    assert b'aria-label="Main navigation"' in response.data
+    assert b'data-nav-toggle' in response.data
+    assert b'href="/signup"' in response.data
+    assert b'href="/login"' in response.data
+    assert b"Spot the familiar." in response.data
+    assert b"Get to know your guests." in response.data
+    assert b"Welcome a little more wild." in response.data
+
+
+def test_signup_page_has_all_account_fields(client):
+    response = client.get("/signup")
+
+    assert response.status_code == 200
+    assert b'name="name"' in response.data
+    assert b'name="email"' in response.data
+    assert b'name="password"' in response.data
+
+
+def test_signup_validates_name_email_and_password(client):
+    response = client.post(
+        "/signup",
+        data={"name": "  ", "email": "not-an-email", "password": "short"},
+    )
+
+    assert response.status_code == 200
+    assert b"Enter your name." in response.data
+    assert b"Enter a valid email address." in response.data
+    assert b"Use a password between 12 and 256 characters." in response.data
+
+
+def test_signup_rejects_duplicate_email_case_insensitively(client, app):
+    response = client.post(
+        "/signup",
+        data={
+            "name": "Another Bird Lover",
+            "email": "BIRD@EXAMPLE.COM",
+            "password": "another-strong-password",
+        },
+    )
+
+    assert response.status_code == 200
+    assert b"An account with that email already exists." in response.data
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(User.id))) == 1
+
+
+def test_signup_creates_hashed_account_and_signs_user_in(client, app):
+    response = client.post(
+        "/signup",
+        data={
+            "name": "  New Bird Lover  ",
+            "email": "NEW@EXAMPLE.COM",
+            "password": "another-strong-password",
+        },
+    )
+
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/dashboard")
+    dashboard = client.get("/dashboard")
+    assert b"Welcome back, New Bird Lover." in dashboard.data
+
+    with app.app_context():
+        user = db.session.scalar(db.select(User).where(User.email == "new@example.com"))
+        assert user is not None
+        assert user.password_hash != "another-strong-password"
+        assert check_password_hash(user.password_hash, "another-strong-password")
 
 
 def test_invalid_login_shows_generic_error_without_authenticating(client):
@@ -80,7 +158,7 @@ def test_login_rejects_missing_csrf_token(client, app):
 def test_create_user_command_stores_a_password_hash(app):
     result = app.test_cli_runner().invoke(
         args=["create-user"],
-        input="new@example.com\nanother-strong-password\nanother-strong-password\n",
+        input="New Bird Lover\nnew@example.com\nanother-strong-password\nanother-strong-password\n",
     )
 
     assert result.exit_code == 0
@@ -89,8 +167,224 @@ def test_create_user_command_stores_a_password_hash(app):
             db.select(User).where(User.email == "new@example.com")
         ).scalar_one()
 
+    assert user.name == "New Bird Lover"
     assert user.password_hash != "another-strong-password"
     assert check_password_hash(user.password_hash, "another-strong-password")
+
+
+def test_init_db_adds_name_to_an_existing_user_table(app):
+    with app.app_context():
+        db.drop_all()
+        with db.engine.begin() as connection:
+            connection.exec_driver_sql(
+                'CREATE TABLE "user" ('
+                "id INTEGER PRIMARY KEY, "
+                "email VARCHAR(254) NOT NULL UNIQUE, "
+                "password_hash VARCHAR(256) NOT NULL, "
+                "created_at DATETIME NOT NULL)"
+            )
+            connection.exec_driver_sql(
+                'INSERT INTO "user" (id, email, password_hash, created_at) '
+                "VALUES (1, 'legacy@example.com', 'old-hash', '2026-01-01 00:00:00')"
+            )
+
+    result = app.test_cli_runner().invoke(args=["init-db"])
+
+    assert result.exit_code == 0
+    with app.app_context():
+        user = db.session.get(User, 1)
+        assert user is not None
+        assert user.name == "legacy"
+        assert len(user.password_reset_nonce) == 64
+
+
+def test_forgot_password_sends_link_without_revealing_account_existence(client, app, monkeypatch):
+    sent_messages = []
+
+    class SMTPStub:
+        def __init__(self, host, port, timeout):
+            assert host == "smtp.example.test"
+            assert port == 587
+            assert timeout == 10
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return False
+
+        def starttls(self, context):
+            assert context is not None
+
+        def send_message(self, message):
+            sent_messages.append(message)
+            return {}
+
+    monkeypatch.setattr("app.smtplib.SMTP", SMTPStub)
+    app.config.update(
+        MAIL_SERVER="smtp.example.test",
+        MAIL_DEFAULT_SENDER="BirdBuddy <no-reply@example.test>",
+        MAIL_USE_TLS=True,
+        MAIL_USE_SSL=False,
+        PUBLIC_BASE_URL="https://birds.example.test",
+    )
+
+    unknown_response = client.post(
+        "/forgot-password",
+        data={"email": "missing@example.test"},
+        follow_redirects=True,
+    )
+    known_response = client.post(
+        "/forgot-password",
+        data={"email": "BIRD@example.com"},
+        follow_redirects=True,
+    )
+
+    generic_notice = b"If an account matches that email, password reset instructions will be sent."
+    assert generic_notice in unknown_response.data
+    assert generic_notice in known_response.data
+    assert len(sent_messages) == 1
+    reset_link = re.search(
+        r"https://birds\.example\.test/reset-password/(\S+)",
+        sent_messages[0].get_content(),
+    )
+    assert reset_link is not None
+    assert client.get(f"/reset-password/{reset_link.group(1)}").status_code == 200
+
+
+def test_forgot_password_reports_missing_mail_configuration_for_any_email(client):
+    known_response = client.post("/forgot-password", data={"email": "bird@example.com"})
+    unknown_response = client.post("/forgot-password", data={"email": "missing@example.com"})
+
+    assert known_response.status_code == 503
+    assert unknown_response.status_code == 503
+    assert b"Password reset email is not configured." in known_response.data
+    assert b"Password reset email is not configured." in unknown_response.data
+
+
+def _token_for_user(app):
+    with app.app_context():
+        user = db.session.scalar(db.select(User).where(User.email == "bird@example.com"))
+        serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"], salt="birdbuddy-password-reset")
+        return serializer.dumps({"user_id": user.id, "nonce": user.password_reset_nonce})
+
+
+def test_password_reset_link_is_single_use_and_updates_password(client, app):
+    token = _token_for_user(app)
+    reset_response = client.post(
+        f"/reset-password/{token}",
+        data={
+            "password": "brand-new-strong-password",
+            "confirm_password": "brand-new-strong-password",
+        },
+        follow_redirects=True,
+    )
+
+    assert reset_response.status_code == 200
+    assert b"Your password has been updated." in reset_response.data
+    assert client.get(f"/reset-password/{token}").status_code == 400
+
+    login_response = client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "brand-new-strong-password"},
+    )
+    assert login_response.status_code == 302
+
+
+def test_password_reset_rejects_mismatched_passwords(client, app):
+    token = _token_for_user(app)
+
+    response = client.post(
+        f"/reset-password/{token}",
+        data={
+            "password": "brand-new-strong-password",
+            "confirm_password": "different-strong-password",
+        },
+    )
+
+    assert response.status_code == 200
+    assert b"The passwords do not match." in response.data
+    assert client.get(f"/reset-password/{token}").status_code == 200
+
+
+def test_password_reset_link_expires(client, app):
+    token = _token_for_user(app)
+    app.config["PASSWORD_RESET_MAX_AGE"] = 1
+    time.sleep(2)
+
+    response = client.get(f"/reset-password/{token}")
+
+    assert response.status_code == 400
+    assert b"expired or already been used" in response.data
+
+
+def test_dashboard_shows_empty_states_for_new_user(client):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    response = client.get("/dashboard")
+
+    assert response.status_code == 200
+    assert b"No sightings recorded yet." in response.data
+    assert b"No species identified yet." in response.data
+    assert b"Your journal is waiting." in response.data
+
+
+def test_dashboard_counts_distinct_species_and_logs_real_sightings(client, app):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    sightings = [
+        {"species": " Northern Cardinal ", "notes": "At the feeder."},
+        {"species": "northern cardinal", "notes": "Back again."},
+        {"species": "", "notes": "A quick flutter."},
+    ]
+    for sighting in sightings:
+        response = client.post("/sightings", data=sighting)
+        assert response.status_code == 302
+
+    dashboard = client.get("/dashboard")
+
+    assert b'<p class="stat-value">3</p>' in dashboard.data
+    assert b'<p class="stat-value">1</p>' in dashboard.data
+    assert b"No sightings recorded yet." not in dashboard.data
+    assert b"Northern Cardinal" in dashboard.data
+    assert b"Unidentified bird" in dashboard.data
+    assert b"At the feeder." in dashboard.data
+
+    with app.app_context():
+        records = db.session.scalars(
+            db.select(Sighting).order_by(Sighting.id)
+        ).all()
+        assert len(records) == 3
+        assert all(record.user_id == 1 for record in records)
+        assert records[0].species == "Northern Cardinal"
+        assert records[2].species is None
+
+
+def test_dashboard_only_shows_sightings_belonging_to_signed_in_user(client, app):
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.flush()
+        db.session.add(Sighting(user_id=other_user.id, species="Blue jay"))
+        db.session.commit()
+
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    dashboard = client.get("/dashboard")
+
+    assert b'<p class="stat-value">0</p>' in dashboard.data
+    assert b"Blue jay" not in dashboard.data
 
 
 def test_successful_login_sets_secure_session_and_allows_logout(client):

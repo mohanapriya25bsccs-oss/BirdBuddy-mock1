@@ -1,16 +1,23 @@
+import hmac
 import os
 import re
-from datetime import timedelta, timezone, datetime
+import secrets
+import smtplib
+import ssl
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 
 import click
-from flask import Flask, flash, redirect, render_template, session, url_for
+from flask import Flask, current_app, flash, make_response, redirect, render_template, request, session, url_for
 from flask_login import LoginManager, UserMixin, current_user, login_required, login_user, logout_user
 from flask_sqlalchemy import SQLAlchemy
 from flask_wtf import CSRFProtect, FlaskForm
-from sqlalchemy import select
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+from sqlalchemy import func, inspect, select, text, update
+from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
-from wtforms import PasswordField, StringField, SubmitField
-from wtforms.validators import DataRequired, Length, Regexp
+from wtforms import PasswordField, StringField, SubmitField, TextAreaField
+from wtforms.validators import DataRequired, EqualTo, Length, Optional, Regexp
 
 db = SQLAlchemy()
 csrf = CSRFProtect()
@@ -20,13 +27,29 @@ login_manager.login_message = "Please sign in to continue."
 login_manager.login_message_category = "info"
 
 EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+PASSWORD_RESET_SALT = "birdbuddy-password-reset"
 
 
 class User(UserMixin, db.Model):
     id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False, default="")
     email = db.Column(db.String(254), unique=True, nullable=False, index=True)
     password_hash = db.Column(db.String(256), nullable=False)
+    password_reset_nonce = db.Column(db.String(64), nullable=False, default=lambda: secrets.token_urlsafe(32))
     created_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class Sighting(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    species = db.Column(db.String(100))
+    notes = db.Column(db.String(500), nullable=False, default="")
+    observed_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+        index=True,
+    )
 
 
 class LoginForm(FlaskForm):
@@ -46,6 +69,146 @@ class LoginForm(FlaskForm):
         ],
     )
     submit = SubmitField("Sign in")
+
+
+class SignupForm(FlaskForm):
+    name = StringField(
+        "Your name",
+        validators=[
+            DataRequired(message="Enter your name."),
+            Length(max=100, message="Your name must be 100 characters or fewer."),
+        ],
+    )
+    email = StringField(
+        "Email address",
+        validators=[
+            DataRequired(message="Enter your email address."),
+            Length(max=254, message="Enter a valid email address."),
+            Regexp(EMAIL_PATTERN, message="Enter a valid email address."),
+        ],
+    )
+    password = PasswordField(
+        "Password",
+        validators=[
+            DataRequired(message="Create a password."),
+            Length(min=12, max=256, message="Use a password between 12 and 256 characters."),
+        ],
+    )
+    submit = SubmitField("Create account")
+
+
+class ForgotPasswordForm(FlaskForm):
+    email = StringField(
+        "Email address",
+        validators=[
+            DataRequired(message="Enter your email address."),
+            Length(max=254, message="Enter a valid email address."),
+            Regexp(EMAIL_PATTERN, message="Enter a valid email address."),
+        ],
+    )
+    submit = SubmitField("Send reset link")
+
+
+class ResetPasswordForm(FlaskForm):
+    password = PasswordField(
+        "New password",
+        validators=[
+            DataRequired(message="Create a new password."),
+            Length(min=12, max=256, message="Use a password between 12 and 256 characters."),
+        ],
+    )
+    confirm_password = PasswordField(
+        "Confirm new password",
+        validators=[
+            DataRequired(message="Confirm your new password."),
+            EqualTo("password", message="The passwords do not match."),
+        ],
+    )
+    submit = SubmitField("Update password")
+
+
+class SightingForm(FlaskForm):
+    species = StringField(
+        "Species (optional)",
+        validators=[Optional(), Length(max=100, message="Species must be 100 characters or fewer.")],
+    )
+    notes = TextAreaField(
+        "Notes (optional)",
+        validators=[Optional(), Length(max=500, message="Notes must be 500 characters or fewer.")],
+    )
+    submit = SubmitField("Save sighting")
+
+
+def _password_reset_serializer():
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt=PASSWORD_RESET_SALT)
+
+
+def _password_reset_user(token):
+    try:
+        payload = _password_reset_serializer().loads(
+            token,
+            max_age=current_app.config["PASSWORD_RESET_MAX_AGE"],
+        )
+    except BadSignature:
+        return None
+
+    if not isinstance(payload, dict):
+        return None
+    user_id = payload.get("user_id")
+    nonce = payload.get("nonce")
+    if type(user_id) is not int or not isinstance(nonce, str):
+        return None
+
+    user = db.session.get(User, user_id)
+    if user is None or not hmac.compare_digest(user.password_reset_nonce, nonce):
+        return None
+    return user, nonce
+
+
+def _validate_password_reset_mail_config(config):
+    if not config["MAIL_SERVER"] or not config["MAIL_DEFAULT_SENDER"]:
+        raise RuntimeError("Configure MAIL_SERVER and MAIL_DEFAULT_SENDER to send password reset emails.")
+    if config["MAIL_USE_TLS"] and config["MAIL_USE_SSL"]:
+        raise ValueError("Enable either MAIL_USE_TLS or MAIL_USE_SSL, not both.")
+    if bool(config["MAIL_USERNAME"]) != bool(config["MAIL_PASSWORD"]):
+        raise ValueError("Configure both MAIL_USERNAME and MAIL_PASSWORD, or leave both empty.")
+    if not 1 <= config["MAIL_PORT"] <= 65535:
+        raise ValueError("MAIL_PORT must be between 1 and 65535.")
+
+
+def _send_password_reset_email(app, recipient, reset_url):
+    config = app.config
+    _validate_password_reset_mail_config(config)
+
+    message = EmailMessage()
+    message["Subject"] = "Reset your BirdBuddy password"
+    message["From"] = config["MAIL_DEFAULT_SENDER"]
+    message["To"] = recipient
+    message.set_content(
+        "We received a request to reset the password for your BirdBuddy account.\n\n"
+        f"Use this link within {config['PASSWORD_RESET_MAX_AGE'] // 60} minutes:\n"
+        f"{reset_url}\n\n"
+        "If you did not request a reset, you can ignore this email."
+    )
+
+    if config["MAIL_USE_SSL"]:
+        connection = smtplib.SMTP_SSL(
+            config["MAIL_SERVER"],
+            config["MAIL_PORT"],
+            timeout=10,
+            context=ssl.create_default_context(),
+        )
+    else:
+        connection = smtplib.SMTP(config["MAIL_SERVER"], config["MAIL_PORT"], timeout=10)
+
+    with connection as smtp:
+        if config["MAIL_USE_TLS"]:
+            smtp.starttls(context=ssl.create_default_context())
+        if config["MAIL_USERNAME"]:
+            smtp.login(config["MAIL_USERNAME"], config["MAIL_PASSWORD"])
+        refused = smtp.send_message(message)
+        if refused:
+            raise smtplib.SMTPRecipientsRefused(refused)
 
 
 @login_manager.user_loader
@@ -68,11 +231,34 @@ def create_app(test_config=None):
         PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
         SESSION_REFRESH_EACH_REQUEST=True,
         WTF_CSRF_TIME_LIMIT=3600,
+        APP_ENV=os.environ.get("APP_ENV", "development"),
+        MAIL_SERVER=os.environ.get("MAIL_SERVER", ""),
+        MAIL_PORT=int(os.environ.get("MAIL_PORT", "587")),
+        MAIL_USERNAME=os.environ.get("MAIL_USERNAME", ""),
+        MAIL_PASSWORD=os.environ.get("MAIL_PASSWORD", ""),
+        MAIL_DEFAULT_SENDER=os.environ.get("MAIL_DEFAULT_SENDER", ""),
+        MAIL_USE_TLS=os.environ.get("MAIL_USE_TLS", "true").lower() in {"1", "true", "yes"},
+        MAIL_USE_SSL=os.environ.get("MAIL_USE_SSL", "false").lower() in {"1", "true", "yes"},
+        PUBLIC_BASE_URL=os.environ.get("PUBLIC_BASE_URL", ""),
+        PASSWORD_RESET_MAX_AGE=3600,
     )
     if test_config:
         app.config.update(test_config)
     if not app.config.get("SECRET_KEY"):
         raise RuntimeError("Set the SECRET_KEY environment variable before starting the app.")
+    if app.config["APP_ENV"] == "production":
+        if not app.config["MAIL_SERVER"] or not app.config["MAIL_DEFAULT_SENDER"]:
+            raise RuntimeError("Configure MAIL_SERVER and MAIL_DEFAULT_SENDER in production.")
+        if not (app.config["MAIL_USE_TLS"] or app.config["MAIL_USE_SSL"]):
+            raise RuntimeError("Enable TLS or SSL for production email.")
+        if app.config["MAIL_USE_TLS"] and app.config["MAIL_USE_SSL"]:
+            raise RuntimeError("Enable either MAIL_USE_TLS or MAIL_USE_SSL, not both.")
+        if bool(app.config["MAIL_USERNAME"]) != bool(app.config["MAIL_PASSWORD"]):
+            raise RuntimeError("Configure both MAIL_USERNAME and MAIL_PASSWORD, or leave both empty.")
+        if not 1 <= app.config["MAIL_PORT"] <= 65535:
+            raise RuntimeError("MAIL_PORT must be between 1 and 65535.")
+        if not app.config["PUBLIC_BASE_URL"].startswith("https://"):
+            raise RuntimeError("Set PUBLIC_BASE_URL to the application's HTTPS origin in production.")
 
     os.makedirs(app.instance_path, exist_ok=True)
     db.init_app(app)
@@ -81,9 +267,7 @@ def create_app(test_config=None):
 
     @app.get("/")
     def index():
-        if current_user.is_authenticated:
-            return redirect(url_for("dashboard"))
-        return redirect(url_for("login"))
+        return render_template("home.html")
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
@@ -102,12 +286,174 @@ def create_app(test_config=None):
 
             flash("We couldn't sign you in with those details. Check your email and password and try again.", "error")
 
-        return render_template("login.html", form=form)
+        return render_template(
+            "login.html",
+            form=form,
+            welcome_heading="A little closer to the wild.",
+            welcome_copy="Sign in to pick up where you left off and enjoy the birds that make your day.",
+        )
+
+    @app.route("/signup", methods=["GET", "POST"])
+    def signup():
+        if current_user.is_authenticated:
+            return redirect(url_for("dashboard"))
+
+        form = SignupForm()
+        if form.validate_on_submit():
+            email = form.email.data.strip().lower()
+            existing_user = db.session.scalar(select(User.id).where(User.email == email))
+            if existing_user is not None:
+                form.email.errors.append("An account with that email already exists.")
+            else:
+                user = User(
+                    name=form.name.data.strip(),
+                    email=email,
+                    password_hash=generate_password_hash(form.password.data),
+                )
+                db.session.add(user)
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    db.session.rollback()
+                    existing_user = db.session.scalar(select(User.id).where(User.email == email))
+                    if existing_user is None:
+                        raise
+                    form.email.errors.append("An account with that email already exists.")
+                else:
+                    session.clear()
+                    login_user(user, remember=False, fresh=True)
+                    session.permanent = True
+                    flash("Your account is ready. Welcome to BirdBuddy!", "success")
+                    return redirect(url_for("dashboard"))
+
+        return render_template(
+            "signup.html",
+            form=form,
+            welcome_heading="Make room for wonder.",
+            welcome_copy="Create your account and enjoy a little more of the wild, right outside your window.",
+        )
+
+    @app.route("/forgot-password", methods=["GET", "POST"])
+    def forgot_password():
+        form = ForgotPasswordForm()
+        if form.validate_on_submit():
+            try:
+                _validate_password_reset_mail_config(app.config)
+            except (RuntimeError, ValueError) as error:
+                current_app.logger.error("Password reset email configuration is invalid: %s", error)
+                return render_template("forgot_password.html", form=form, delivery_error=True), 503
+
+            email = form.email.data.strip().lower()
+            user = db.session.scalar(select(User).where(User.email == email))
+            if user is not None:
+                token = _password_reset_serializer().dumps(
+                    {"user_id": user.id, "nonce": user.password_reset_nonce}
+                )
+                base_url = app.config["PUBLIC_BASE_URL"].rstrip("/")
+                if not base_url:
+                    base_url = request.host_url.rstrip("/")
+                reset_url = f"{base_url}{url_for('reset_password', token=token)}"
+                try:
+                    _send_password_reset_email(app, user.email, reset_url)
+                except (OSError, RuntimeError, ValueError, smtplib.SMTPException):
+                    current_app.logger.exception("Password reset email delivery failed.")
+
+            flash(
+                "If an account matches that email, password reset instructions will be sent.",
+                "info",
+            )
+            return redirect(url_for("forgot_password"))
+
+        return render_template("forgot_password.html", form=form)
+
+    @app.route("/reset-password/<token>", methods=["GET", "POST"])
+    def reset_password(token):
+        def render_reset(form, invalid_link=False, status=200):
+            response = make_response(
+                render_template("reset_password.html", form=form, invalid_link=invalid_link),
+                status,
+            )
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            return response
+
+        reset_details = _password_reset_user(token)
+        if reset_details is None:
+            return render_reset(ResetPasswordForm(), invalid_link=True, status=400)
+
+        user, nonce = reset_details
+        form = ResetPasswordForm()
+        if form.validate_on_submit():
+            result = db.session.execute(
+                update(User)
+                .where(User.id == user.id, User.password_reset_nonce == nonce)
+                .values(
+                    password_hash=generate_password_hash(form.password.data),
+                    password_reset_nonce=secrets.token_urlsafe(32),
+                )
+            )
+            if result.rowcount != 1:
+                db.session.rollback()
+                return render_reset(ResetPasswordForm(), invalid_link=True, status=400)
+
+            db.session.commit()
+            logout_user()
+            session.clear()
+            flash("Your password has been updated. Sign in with your new password.", "success")
+            return redirect(url_for("login"))
+
+        return render_reset(form)
+
+    def render_dashboard(form):
+        user_sightings = Sighting.user_id == current_user.id
+        total_sightings = db.session.scalar(
+            select(func.count(Sighting.id)).where(user_sightings)
+        ) or 0
+        identified_species = db.session.scalar(
+            select(func.count(func.distinct(func.lower(Sighting.species)))).where(
+                user_sightings,
+                Sighting.species.is_not(None),
+                Sighting.species != "",
+            )
+        ) or 0
+        recent_sightings = db.session.scalars(
+            select(Sighting)
+            .where(user_sightings)
+            .order_by(Sighting.observed_at.desc(), Sighting.id.desc())
+            .limit(6)
+        ).all()
+        return render_template(
+            "dashboard.html",
+            form=form,
+            total_sightings=total_sightings,
+            identified_species=identified_species,
+            recent_sightings=recent_sightings,
+        )
 
     @app.get("/dashboard")
     @login_required
     def dashboard():
-        return render_template("dashboard.html")
+        return render_dashboard(SightingForm())
+
+    @app.post("/sightings")
+    @login_required
+    def add_sighting():
+        form = SightingForm()
+        if form.validate_on_submit():
+            species = form.species.data.strip() or None
+            notes = form.notes.data.strip()
+            db.session.add(
+                Sighting(
+                    user_id=current_user.id,
+                    species=species,
+                    notes=notes,
+                )
+            )
+            db.session.commit()
+            flash("Your sighting has been saved.", "success")
+            return redirect(url_for("dashboard"))
+
+        return render_dashboard(form), 400
 
     @app.post("/logout")
     @login_required
@@ -119,13 +465,43 @@ def create_app(test_config=None):
 
     @app.cli.command("init-db")
     def init_db():
-        """Create the user table in the configured SQLite database."""
+        """Create tables and upgrade the user table for account names."""
         db.create_all()
-        click.echo("Database tables created.")
+        user_columns = {column["name"] for column in inspect(db.engine).get_columns(User.__tablename__)}
+        if "name" not in user_columns:
+            with db.engine.begin() as connection:
+                connection.execute(
+                    text('ALTER TABLE "user" ADD COLUMN name VARCHAR(100) NOT NULL DEFAULT \'\'')
+                )
+                connection.execute(
+                    text(
+                        'UPDATE "user" SET name = substr(email, 1, instr(email, \'@\') - 1) '
+                        "WHERE name = ''"
+                    )
+                )
+        if "password_reset_nonce" not in user_columns:
+            with db.engine.begin() as connection:
+                connection.execute(
+                    text(
+                        'ALTER TABLE "user" ADD COLUMN password_reset_nonce VARCHAR(64) '
+                        "NOT NULL DEFAULT ''"
+                    )
+                )
+                connection.execute(
+                    text(
+                        'UPDATE "user" SET password_reset_nonce = lower(hex(randomblob(32))) '
+                        "WHERE password_reset_nonce = ''"
+                    )
+                )
+        click.echo("Database tables created or updated.")
 
     @app.cli.command("create-user")
     def create_user():
         """Create a user with a securely hashed password."""
+        name = click.prompt("Name").strip()
+        if not name or len(name) > 100:
+            raise click.ClickException("Name is required and must be 100 characters or fewer.")
+
         email = click.prompt("Email address").strip().lower()
         if len(email) > 254 or not re.fullmatch(EMAIL_PATTERN, email):
             raise click.ClickException("Enter a valid email address.")
@@ -133,11 +509,15 @@ def create_app(test_config=None):
         if db.session.scalar(select(User.id).where(User.email == email)) is not None:
             raise click.ClickException("A user with that email address already exists.")
 
-        password = click.prompt("Password (at least 12 characters)", hide_input=True, confirmation_prompt=True)
-        if len(password) < 12:
-            raise click.ClickException("Password must be at least 12 characters.")
+        password = click.prompt(
+            "Password (12 to 256 characters)",
+            hide_input=True,
+            confirmation_prompt=True,
+        )
+        if not 12 <= len(password) <= 256:
+            raise click.ClickException("Password must be between 12 and 256 characters.")
 
-        db.session.add(User(email=email, password_hash=generate_password_hash(password)))
+        db.session.add(User(name=name, email=email, password_hash=generate_password_hash(password)))
         db.session.commit()
         click.echo("User created.")
 
