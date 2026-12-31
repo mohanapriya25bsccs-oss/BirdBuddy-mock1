@@ -1378,6 +1378,7 @@ def create_app(test_config=None):
         SESSION_COOKIE_SECURE=os.environ.get("APP_ENV") == "production",
         PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
         SESSION_REFRESH_EACH_REQUEST=True,
+        WTF_CSRF_ENABLED=True,
         WTF_CSRF_TIME_LIMIT=3600,
         MAX_CONTENT_LENGTH=MAX_PHOTO_SIZE + MAX_AUDIO_SIZE + 256 * 1024,
         APP_ENV=os.environ.get("APP_ENV", "development"),
@@ -1393,8 +1394,17 @@ def create_app(test_config=None):
     )
     if test_config:
         app.config.update(test_config)
-    if not app.config.get("SECRET_KEY"):
+    if "SESSION_COOKIE_SECURE" not in (test_config or {}):
+        app.config["SESSION_COOKIE_SECURE"] = app.config["APP_ENV"] == "production"
+    secret_key = app.config.get("SECRET_KEY")
+    if not secret_key:
         raise RuntimeError("Set the SECRET_KEY environment variable before starting the app.")
+    if app.config["APP_ENV"] == "production" and (
+        not isinstance(secret_key, (str, bytes)) or len(secret_key) < 32
+    ):
+        raise RuntimeError(
+            "Set a random SECRET_KEY of at least 32 characters in production."
+        )
     if app.config["APP_ENV"] == "production":
         if not app.config["MAIL_SERVER"] or not app.config["MAIL_DEFAULT_SENDER"]:
             raise RuntimeError("Configure MAIL_SERVER and MAIL_DEFAULT_SENDER in production.")
@@ -1416,6 +1426,19 @@ def create_app(test_config=None):
             event.listen(db.engine, "connect", _enable_sqlite_foreign_keys)
     csrf.init_app(app)
     login_manager.init_app(app)
+
+    @app.after_request
+    def add_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(self), geolocation=(self), microphone=(self)",
+        )
+        if app.config["APP_ENV"] == "production":
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+        return response
 
     @app.get("/")
     def index():

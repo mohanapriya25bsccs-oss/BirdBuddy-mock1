@@ -193,6 +193,9 @@ reports the map problem while keeping any successful place list visible.
 Copy `.env.example` as a reference and set the variables in your environment:
 
 - `SECRET_KEY` is required. Generate a unique random value and keep it private.
+- In production, `SECRET_KEY` must be at least 32 characters. `.env` is ignored
+  by Git; `.env.example` is only a variable checklist and is not loaded
+  automatically.
 - `DATABASE_URL` defaults to `sqlite:///users.db` inside Flask's `instance/`
   directory.
 - Set `APP_ENV=production` when serving over HTTPS to enable the `Secure`
@@ -200,7 +203,12 @@ Copy `.env.example` as a reference and set the variables in your environment:
 
 Sessions are HTTP-only, SameSite=Lax, and expire after 30 minutes. Login and
 logout forms use CSRF tokens, failed logins use a generic message, and each
-successful login starts with a cleared session.
+successful login starts with a cleared session. Responses also set
+anti-framing, MIME-sniffing, referrer, and browser-permission headers; production
+responses include HSTS. Photo and audio uploads are size-limited, validated by
+content, stored under generated names outside the static directory, and served
+only to their owner. `requirements.txt` includes Flask-WTF for forms and CSRF
+protection.
 
 ## Tests
 

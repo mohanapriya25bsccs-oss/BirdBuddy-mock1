@@ -179,6 +179,36 @@ def test_login_rejects_missing_csrf_token(client, app):
     assert response.status_code == 400
 
 
+def test_production_requires_a_strong_secret_and_sets_secure_headers_and_cookie():
+    with pytest.raises(RuntimeError, match="at least 32 characters"):
+        create_app({"SECRET_KEY": "weak", "APP_ENV": "production"})
+
+    production_app = create_app(
+        {
+            "SECRET_KEY": "a" * 64,
+            "APP_ENV": "production",
+            "MAIL_SERVER": "smtp.example.test",
+            "MAIL_DEFAULT_SENDER": "BirdBuddy <no-reply@example.test>",
+            "PUBLIC_BASE_URL": "https://birds.example.test",
+            "SQLALCHEMY_DATABASE_URI": "sqlite://",
+        }
+    )
+    client = production_app.test_client()
+    with client.session_transaction() as browser_session:
+        browser_session["session-check"] = "active"
+
+    cookie = client.get_cookie("session")
+    response = client.get("/")
+
+    assert cookie.secure is True
+    assert cookie.http_only is True
+    assert cookie.same_site == "Lax"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert response.headers["Strict-Transport-Security"] == "max-age=31536000"
+
+
 def test_create_user_command_stores_a_password_hash(app):
     result = app.test_cli_runner().invoke(
         args=["create-user"],
