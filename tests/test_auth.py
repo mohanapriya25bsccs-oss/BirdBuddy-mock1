@@ -2,6 +2,7 @@ from io import BytesIO
 import os
 import re
 import time
+import wave
 
 os.environ.setdefault("SECRET_KEY", "test-only-secret-key-that-is-not-for-production")
 
@@ -14,6 +15,7 @@ import app as birdbuddy_app
 from app import (
     BirdIdentificationError,
     BirdProfile,
+    MAX_AUDIO_SIZE,
     MAX_PHOTO_SIZE,
     Sighting,
     User,
@@ -226,6 +228,7 @@ def test_init_db_adds_name_to_an_existing_user_table(app):
         sighting = db.session.get(Sighting, 1)
         assert sighting is not None
         assert sighting.photo_filename is None
+        assert sighting.audio_filename is None
         assert sighting.identification_label is None
         assert sighting.confidence_score is None
         assert sighting.scientific_name is None
@@ -366,6 +369,10 @@ def test_dashboard_shows_empty_states_for_new_user(client):
     assert b'data-photo-preview' in response.data
     assert b'name="gallery_photo"' in response.data
     assert b'name="camera_photo"' in response.data
+    assert b'name="gallery_audio"' in response.data
+    assert b'name="recorded_audio"' in response.data
+    assert b'data-max-seconds="30"' in response.data
+    assert b'data-audio-preview' in response.data
     assert b'capture="environment"' in response.data
 
 
@@ -429,6 +436,17 @@ def _png_photo():
     Image.new("RGB", (4, 3), color=(28, 92, 63)).save(image, format="PNG")
     image.seek(0)
     return image
+
+
+def _wav_recording():
+    recording = BytesIO()
+    with wave.open(recording, "wb") as audio_file:
+        audio_file.setnchannels(1)
+        audio_file.setsampwidth(2)
+        audio_file.setframerate(8000)
+        audio_file.writeframes(b"\x00\x00" * 800)
+    recording.seek(0)
+    return recording
 
 
 def _wikipedia_details():
@@ -502,6 +520,80 @@ def test_sighting_photo_is_validated_stored_and_private(monkeypatch, client, app
     other_dashboard = other_client.get("/dashboard")
     assert b"Welcome back, Other watcher." in other_dashboard.data
     assert other_client.get(f"/sightings/{sighting_id}/photo").status_code == 404
+
+
+def test_audio_recording_upload_is_saved_playable_and_private(client, app):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    upload_response = client.post(
+        "/sightings",
+        data={"gallery_audio": (_wav_recording(), "garden.wav")},
+    )
+
+    assert upload_response.status_code == 302
+    with app.app_context():
+        sighting = db.session.scalar(
+            db.select(Sighting).where(Sighting.audio_filename.is_not(None))
+        )
+        assert sighting is not None
+        assert sighting.audio_filename.endswith(".wav")
+        sighting_id = sighting.id
+        audio_path = os.path.join(app.instance_path, "uploads", sighting.audio_filename)
+        assert os.path.isfile(audio_path)
+
+    audio_response = client.get(f"/sightings/{sighting_id}/audio")
+
+    assert audio_response.status_code == 200
+    assert audio_response.mimetype == "audio/wav"
+    assert audio_response.data.startswith(b"RIFF")
+    assert audio_response.headers["Cache-Control"] == "private, no-store"
+    dashboard = client.get("/dashboard")
+    assert f"/sightings/{sighting_id}/audio".encode() in dashboard.data
+    assert b"Your bird sound recording has been saved." in dashboard.data
+
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.commit()
+    other_client = app.test_client()
+    other_client.post(
+        "/login",
+        data={"email": "other@example.com", "password": "another-strong-password"},
+    )
+    assert other_client.get(f"/sightings/{sighting_id}/audio").status_code == 404
+
+
+def test_sighting_rejects_invalid_and_oversized_audio(client, app):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    invalid_response = client.post(
+        "/sightings",
+        data={"gallery_audio": (BytesIO(b"not audio"), "bird.wav")},
+    )
+    oversized_response = client.post(
+        "/sightings",
+        data={
+            "gallery_audio": (
+                BytesIO(b"x" * (MAX_AUDIO_SIZE + 1)),
+                "bird.wav",
+            )
+        },
+    )
+
+    assert invalid_response.status_code == 400
+    assert b"not a valid supported audio recording" in invalid_response.data
+    assert oversized_response.status_code == 400
+    assert b"Audio must be 10 MB or smaller." in oversized_response.data
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(Sighting.id))) == 0
 
 
 def test_sighting_species_comes_from_model_prediction(monkeypatch, client, app):
@@ -882,8 +974,11 @@ def test_user_can_delete_only_their_own_identification_history(client, app):
     upload_directory = os.path.join(app.instance_path, "uploads")
     os.makedirs(upload_directory, exist_ok=True)
     own_photo_path = os.path.join(upload_directory, "owned-result.png")
+    own_audio_path = os.path.join(upload_directory, "owned-recording.wav")
     with open(own_photo_path, "wb") as photo_file:
         photo_file.write(b"test photo")
+    with open(own_audio_path, "wb") as audio_file:
+        audio_file.write(b"test audio")
 
     with app.app_context():
         other_user = User(
@@ -897,6 +992,7 @@ def test_user_can_delete_only_their_own_identification_history(client, app):
             user_id=1,
             species="American Robin",
             photo_filename="owned-result.png",
+            audio_filename="owned-recording.wav",
             identification_label="American Robin",
         )
         other_result = Sighting(
@@ -922,6 +1018,7 @@ def test_user_can_delete_only_their_own_identification_history(client, app):
     assert response.status_code == 302
     assert response.headers["Location"].endswith("/identification-history")
     assert not os.path.exists(own_photo_path)
+    assert not os.path.exists(own_audio_path)
     with app.app_context():
         assert db.session.get(Sighting, own_result_id) is None
         assert db.session.get(Sighting, other_result_id) is not None

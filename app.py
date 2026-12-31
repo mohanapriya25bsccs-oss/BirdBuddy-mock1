@@ -52,6 +52,27 @@ PASSWORD_RESET_SALT = "birdbuddy-password-reset"
 MAX_PHOTO_SIZE = 5 * 1024 * 1024
 MAX_PHOTO_PIXELS = 25_000_000
 PHOTO_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
+MAX_AUDIO_SIZE = 10 * 1024 * 1024
+MAX_AUDIO_RECORDING_SECONDS = 30
+AUDIO_EXTENSIONS = {
+    ".aac": "aac",
+    ".flac": "flac",
+    ".m4a": "m4a",
+    ".mp3": "mp3",
+    ".oga": "ogg",
+    ".ogg": "ogg",
+    ".wav": "wav",
+    ".webm": "webm",
+}
+AUDIO_MIME_TYPES = {
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".wav": "audio/wav",
+    ".webm": "audio/webm",
+}
 BIRD_MODEL_ID = "dennisjooo/Birds-Classifier-EfficientNetB2"
 BIRD_MODEL_REVISION = "4748f6dd9363f45dd2b3ddeb3d5714f54932f7e9"
 LOW_CONFIDENCE_THRESHOLD = 0.6
@@ -72,6 +93,7 @@ class Sighting(db.Model):
     species = db.Column(db.String(100))
     notes = db.Column(db.String(500), nullable=False, default="")
     photo_filename = db.Column(db.String(40))
+    audio_filename = db.Column(db.String(40))
     identification_label = db.Column(db.String(100))
     confidence_score = db.Column(Float)
     scientific_name = db.Column(db.String(200))
@@ -190,10 +212,16 @@ class SightingForm(FlaskForm):
     )
     gallery_photo = FileField("Choose from gallery")
     camera_photo = FileField("Take a photo")
+    gallery_audio = FileField("Choose an audio file")
+    recorded_audio = FileField("Recorded bird sound")
     submit = SubmitField("Save sighting")
 
 
 class InvalidPhotoError(ValueError):
+    pass
+
+
+class InvalidAudioError(ValueError):
     pass
 
 
@@ -234,6 +262,49 @@ def _process_sighting_photo(upload):
     if len(processed_image) > MAX_PHOTO_SIZE:
         raise InvalidPhotoError("Photo must be 5 MB or smaller.")
     return processed_image, PHOTO_FORMATS[image_format]
+
+
+def _process_sighting_audio(upload):
+    raw_audio = upload.stream.read(MAX_AUDIO_SIZE + 1)
+    if len(raw_audio) > MAX_AUDIO_SIZE:
+        raise InvalidAudioError("Audio must be 10 MB or smaller.")
+    if not raw_audio:
+        raise InvalidAudioError("Choose an audio recording to upload.")
+
+    extension = os.path.splitext(upload.filename or "")[1].lower()
+    storage_extension = AUDIO_EXTENSIONS.get(extension)
+    if storage_extension is None:
+        raise InvalidAudioError(
+            "Choose a WAV, MP3, OGG, M4A, AAC, FLAC, or WebM audio file."
+        )
+
+    valid_signature = (
+        (extension == ".wav" and raw_audio.startswith(b"RIFF") and raw_audio[8:12] == b"WAVE")
+        or (extension in {".ogg", ".oga"} and raw_audio.startswith(b"OggS"))
+        or (extension == ".webm" and raw_audio.startswith(b"\x1a\x45\xdf\xa3"))
+        or (extension in {".m4a"} and len(raw_audio) > 8 and raw_audio[4:8] == b"ftyp")
+        or (extension == ".flac" and raw_audio.startswith(b"fLaC"))
+        or (
+            extension == ".mp3"
+            and (
+                raw_audio.startswith(b"ID3")
+                or (
+                    len(raw_audio) > 1
+                    and raw_audio[0] == 0xFF
+                    and raw_audio[1] & 0xE0 == 0xE0
+                )
+            )
+        )
+        or (
+            extension == ".aac"
+            and len(raw_audio) > 1
+            and raw_audio[0] == 0xFF
+            and raw_audio[1] & 0xF6 == 0xF0
+        )
+    )
+    if not valid_signature:
+        raise InvalidAudioError("That file is not a valid supported audio recording.")
+    return raw_audio, storage_extension
 
 
 @lru_cache(maxsize=1)
@@ -626,7 +697,7 @@ def create_app(test_config=None):
         PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
         SESSION_REFRESH_EACH_REQUEST=True,
         WTF_CSRF_TIME_LIMIT=3600,
-        MAX_CONTENT_LENGTH=MAX_PHOTO_SIZE + 128 * 1024,
+        MAX_CONTENT_LENGTH=MAX_PHOTO_SIZE + MAX_AUDIO_SIZE + 256 * 1024,
         APP_ENV=os.environ.get("APP_ENV", "development"),
         MAIL_SERVER=os.environ.get("MAIL_SERVER", ""),
         MAIL_PORT=int(os.environ.get("MAIL_PORT", "587")),
@@ -832,6 +903,8 @@ def create_app(test_config=None):
             recent_sightings=recent_sightings,
             latest_photo_sighting=latest_photo_sighting,
             low_confidence_threshold=LOW_CONFIDENCE_THRESHOLD,
+            max_audio_recording_seconds=MAX_AUDIO_RECORDING_SECONDS,
+            max_audio_size=MAX_AUDIO_SIZE,
         )
 
     @app.get("/dashboard")
@@ -870,22 +943,26 @@ def create_app(test_config=None):
             abort(404)
 
         photo_filename = sighting.photo_filename
+        audio_filename = sighting.audio_filename
         db.session.delete(sighting)
         db.session.commit()
 
         upload_directory = os.path.join(app.instance_path, "uploads")
-        photo_path = os.path.join(upload_directory, os.path.basename(photo_filename))
         storage_removal_failed = False
-        try:
-            os.remove(photo_path)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            current_app.logger.exception("Failed to remove a deleted identification photo.")
-            storage_removal_failed = True
+        for filename in (photo_filename, audio_filename):
+            if not filename:
+                continue
+            media_path = os.path.join(upload_directory, os.path.basename(filename))
+            try:
+                os.remove(media_path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                current_app.logger.exception("Failed to remove deleted identification media.")
+                storage_removal_failed = True
         if storage_removal_failed:
             flash(
-                "The saved result was deleted, but its photo could not be removed from storage.",
+                "The saved result was deleted, but attached media could not be removed from storage.",
                 "warning",
             )
         else:
@@ -1029,23 +1106,36 @@ def create_app(test_config=None):
     def add_sighting():
         form = SightingForm()
         if form.validate_on_submit():
-            uploads = [
+            photo_uploads = [
                 upload
                 for upload in (form.gallery_photo.data, form.camera_photo.data)
                 if upload is not None and upload.filename
             ]
-            if len(uploads) > 1:
+            audio_uploads = [
+                upload
+                for upload in (form.gallery_audio.data, form.recorded_audio.data)
+                if upload is not None and upload.filename
+            ]
+            if len(photo_uploads) > 1:
                 form.gallery_photo.errors.append("Choose one photo from either the gallery or camera.")
+                return render_dashboard(form), 400
+            if len(audio_uploads) > 1:
+                form.gallery_audio.errors.append("Choose one audio file or one recording.")
                 return render_dashboard(form), 400
 
             photo_filename = None
-            photo_path = None
+            audio_filename = None
+            saved_paths = []
+            photo_bytes = None
+            audio_bytes = None
+            photo_extension = None
+            audio_extension = None
             identified_species = None
             confidence_score = None
             identification_error = None
             wikipedia_details = None
             wikipedia_error = None
-            if uploads:
+            if photo_uploads:
                 gallery_upload = form.gallery_photo.data
                 photo_field = (
                     form.gallery_photo
@@ -1053,10 +1143,24 @@ def create_app(test_config=None):
                     else form.camera_photo
                 )
                 try:
-                    photo_bytes, extension = _process_sighting_photo(uploads[0])
+                    photo_bytes, photo_extension = _process_sighting_photo(photo_uploads[0])
                 except InvalidPhotoError as error:
                     photo_field.errors.append(str(error))
                     return render_dashboard(form), 400
+
+            if audio_uploads:
+                audio_field = (
+                    form.gallery_audio
+                    if form.gallery_audio.data and form.gallery_audio.data.filename
+                    else form.recorded_audio
+                )
+                try:
+                    audio_bytes, audio_extension = _process_sighting_audio(audio_uploads[0])
+                except InvalidAudioError as error:
+                    audio_field.errors.append(str(error))
+                    return render_dashboard(form), 400
+
+            if photo_bytes is not None:
                 try:
                     identified_species, confidence_score = _identify_bird(photo_bytes)
                 except BirdIdentificationError as error:
@@ -1067,17 +1171,33 @@ def create_app(test_config=None):
                     except WikipediaDetailsError as error:
                         wikipedia_error = error
 
-                photo_filename = f"{uuid.uuid4().hex}.{extension}"
-                upload_directory = os.path.join(app.instance_path, "uploads")
-                os.makedirs(upload_directory, exist_ok=True)
-                photo_path = os.path.join(upload_directory, photo_filename)
-                try:
+            upload_directory = os.path.join(app.instance_path, "uploads")
+            try:
+                if photo_bytes is not None or audio_bytes is not None:
+                    os.makedirs(upload_directory, exist_ok=True)
+                if photo_bytes is not None:
+                    photo_filename = f"{uuid.uuid4().hex}.{photo_extension}"
+                    photo_path = os.path.join(upload_directory, photo_filename)
+                    saved_paths.append(photo_path)
                     with open(photo_path, "xb") as photo_file:
                         photo_file.write(photo_bytes)
-                except OSError:
-                    current_app.logger.exception("Failed to store a sighting photo.")
-                    flash("The photo could not be saved. Please try again.", "error")
-                    return render_dashboard(form), 500
+                if audio_bytes is not None:
+                    audio_filename = f"{uuid.uuid4().hex}.{audio_extension}"
+                    audio_path = os.path.join(upload_directory, audio_filename)
+                    saved_paths.append(audio_path)
+                    with open(audio_path, "xb") as audio_file:
+                        audio_file.write(audio_bytes)
+            except OSError:
+                for media_path in saved_paths:
+                    try:
+                        os.remove(media_path)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        current_app.logger.exception("Failed to remove an unlinked sighting file.")
+                current_app.logger.exception("Failed to store a sighting media file.")
+                flash("The photo or audio recording could not be saved. Please try again.", "error")
+                return render_dashboard(form), 500
 
             entered_species = (form.species.data or "").strip()
             species = entered_species or identified_species
@@ -1088,6 +1208,7 @@ def create_app(test_config=None):
                     species=species,
                     notes=notes,
                     photo_filename=photo_filename,
+                    audio_filename=audio_filename,
                     identification_label=identified_species,
                     confidence_score=confidence_score,
                     scientific_name=(
@@ -1102,13 +1223,13 @@ def create_app(test_config=None):
                 db.session.commit()
             except SQLAlchemyError:
                 db.session.rollback()
-                if photo_path:
+                for media_path in saved_paths:
                     try:
-                        os.remove(photo_path)
+                        os.remove(media_path)
                     except FileNotFoundError:
                         pass
                     except OSError:
-                        current_app.logger.exception("Failed to remove an unlinked sighting photo.")
+                        current_app.logger.exception("Failed to remove an unlinked sighting file.")
                 raise
             if identification_error:
                 current_app.logger.warning("Bird identification failed: %s", identification_error)
@@ -1126,6 +1247,11 @@ def create_app(test_config=None):
                     f"BirdBuddy's AI suggestion is {identified_species}. Your sighting has been saved.",
                     "success",
                 )
+            elif audio_filename and not photo_filename:
+                flash(
+                    "Your bird sound recording has been saved. Audio identification isn't available yet.",
+                    "success",
+                )
             else:
                 flash("Your sighting has been saved.", "success")
             if wikipedia_error:
@@ -1136,6 +1262,25 @@ def create_app(test_config=None):
             return redirect(url_for("dashboard"))
 
         return render_dashboard(form), 400
+
+    @app.get("/sightings/<int:sighting_id>/audio")
+    @login_required
+    def sighting_audio(sighting_id):
+        sighting = db.session.get(Sighting, sighting_id)
+        if sighting is None or sighting.user_id != current_user.id or not sighting.audio_filename:
+            abort(404)
+
+        response = send_from_directory(
+            os.path.join(app.instance_path, "uploads"),
+            sighting.audio_filename,
+            mimetype=AUDIO_MIME_TYPES.get(
+                os.path.splitext(sighting.audio_filename)[1].lower(),
+                "application/octet-stream",
+            ),
+        )
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     @app.get("/sightings/<int:sighting_id>/photo")
     @login_required
@@ -1154,7 +1299,7 @@ def create_app(test_config=None):
     @app.errorhandler(RequestEntityTooLarge)
     def photo_request_too_large(_error):
         if current_user.is_authenticated:
-            flash("Photo must be 5 MB or smaller.", "error")
+            flash("The photo or audio upload exceeds its allowed size.", "error")
             return redirect(url_for("dashboard"))
         return "Upload too large.", 413
 
@@ -1199,6 +1344,7 @@ def create_app(test_config=None):
         sighting_columns = {column["name"] for column in inspect(db.engine).get_columns(Sighting.__tablename__)}
         sighting_additions = {
             "photo_filename": "VARCHAR(40)",
+            "audio_filename": "VARCHAR(40)",
             "identification_label": "VARCHAR(100)",
             "confidence_score": "FLOAT",
             "scientific_name": "VARCHAR(200)",

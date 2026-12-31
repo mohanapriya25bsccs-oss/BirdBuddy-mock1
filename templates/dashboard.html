@@ -146,6 +146,15 @@
                 <h3>{{ sighting.species or "Unidentified bird" }}</h3>
                 <p>{{ sighting.notes or "A new moment added to your journal." }}</p>
                 <time datetime="{{ sighting.observed_at.isoformat() }}">{{ sighting.observed_at.strftime("%b %d, %Y · %I:%M %p") }}</time>
+                {% if sighting.audio_filename %}
+                  <audio
+                    class="activity-audio"
+                    controls
+                    preload="none"
+                    src="{{ url_for('sighting_audio', sighting_id=sighting.id) }}"
+                    aria-label="Play saved bird sound"
+                  ></audio>
+                {% endif %}
               </div>
             </li>
           {% endfor %}
@@ -211,7 +220,48 @@
             <button type="button" class="photo-remove" data-photo-clear>Remove</button>
           </div>
         </div>
-        <p class="log-hint">Add a photo for an AI species suggestion. It may be wrong; any species you enter is kept.</p>
+        <div
+          class="audio-upload-field"
+          data-audio-recorder
+          data-max-seconds="{{ max_audio_recording_seconds }}"
+          data-max-bytes="{{ max_audio_size }}"
+        >
+          <div class="photo-upload-heading">
+            <span>Bird sound <span class="optional-label">(optional)</span></span>
+            <span class="photo-limit">Up to 30 seconds · 10 MB maximum</span>
+          </div>
+          <div class="audio-controls">
+            <label class="photo-picker">
+              <span>Choose an audio file</span>
+              {{ form.gallery_audio(class_="photo-input-visually-hidden", accept="audio/wav,audio/mpeg,audio/ogg,audio/mp4,audio/aac,audio/flac,audio/webm,.wav,.mp3,.ogg,.oga,.m4a,.aac,.flac,.webm", data_audio_input="upload") }}
+            </label>
+            <button class="photo-picker audio-record-button" type="button" data-audio-record>
+              Record a sound
+            </button>
+            <button class="photo-picker audio-stop-button" type="button" data-audio-stop hidden>
+              Stop recording
+            </button>
+            {{ form.recorded_audio(class_="photo-input-visually-hidden", data_audio_input="recorded", tabindex="-1", aria_hidden="true") }}
+          </div>
+          {% set audio_errors = form.gallery_audio.errors + form.recorded_audio.errors %}
+          {% if audio_errors %}
+            <p class="field-error" id="audio-error">{{ audio_errors[0] }}</p>
+          {% endif %}
+          <p class="audio-status" role="status" aria-live="polite" data-audio-status>
+            Recording requires microphone permission. You can also choose an audio file.
+          </p>
+          <p class="field-error" role="alert" data-audio-error hidden></p>
+          <p class="audio-timer" aria-live="off" data-audio-timer hidden></p>
+          <div class="audio-preview" data-audio-preview hidden>
+            <audio controls preload="metadata" data-audio-player></audio>
+            <div class="photo-preview-details">
+              <strong data-audio-name></strong>
+              <span data-audio-size></span>
+            </div>
+            <button type="button" class="photo-remove" data-audio-clear>Remove</button>
+          </div>
+        </div>
+        <p class="log-hint">Add a photo for an AI species suggestion. Bird sounds are saved for playback but are not analyzed yet. Any species you enter is kept.</p>
         {{ form.submit(class_="submit-button") }}
       </form>
     </section>

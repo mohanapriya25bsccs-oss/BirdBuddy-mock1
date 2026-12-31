@@ -60,8 +60,15 @@ the dashboard previews it before saving. Photos are limited to 5 MB, validated
 as images on the server, stored privately, and only served to their owner.
 New databases get the `sighting` table through `flask --app app init-db`.
 Existing databases should rerun that command to add the photo and identification
-columns and create the cached bird-profile table. Empty dashboards show guidance
-instead of sample data.
+columns, the audio attachment column, and the cached bird-profile table. Empty
+dashboards show guidance instead of sample data.
+
+The sighting form accepts WAV, MP3, OGG, M4A, AAC, FLAC, and WebM audio files up
+to 10 MB, or records a sound through the browser microphone for up to 30 seconds.
+The browser asks for microphone permission, provides playback before saving,
+and reports denied or unavailable microphone access. Saved audio stays private
+to its owner and can be played from recent activity. Sound recordings are saved
+with the sighting; BirdBuddy does not identify audio yet.
 
 ### Bird identification
 
@@ -84,8 +91,8 @@ The authenticated Identification History page lists the signed-in user's saved
 photo results, including the uploaded photo, model result, confidence, and
 available source details. Photo uploads that did not produce an identification
 are shown as such rather than assigned a guessed result. Deleting a history
-entry deletes its associated sighting and private photo. Sound identification
-is not currently supported.
+entry deletes its associated sighting and private media. Sound recording is
+available, but sound identification is not yet supported.
 
 ## Bird library
 
