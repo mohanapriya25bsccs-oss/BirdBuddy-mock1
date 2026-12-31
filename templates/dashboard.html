@@ -57,6 +57,63 @@
     </article>
   </section>
 
+  {% if latest_photo_sighting and latest_photo_sighting.identification_label %}
+    <section class="identification-result" aria-labelledby="identification-title">
+      <img
+        class="identification-result-photo"
+        src="{{ url_for('sighting_photo', sighting_id=latest_photo_sighting.id) }}"
+        alt="Uploaded photo analyzed as {{ latest_photo_sighting.identification_label }}"
+      >
+      <div class="identification-result-content">
+        <p class="panel-eyebrow">AI PHOTO IDENTIFICATION</p>
+        <h2 id="identification-title">{{ latest_photo_sighting.identification_label }}</h2>
+        {% if latest_photo_sighting.scientific_name %}
+          <p class="identification-scientific">
+            Scientific name:
+            {% if latest_photo_sighting.wikidata_url %}
+              <a href="{{ latest_photo_sighting.wikidata_url }}" target="_blank" rel="noopener noreferrer">
+                <i>{{ latest_photo_sighting.scientific_name }}</i>
+              </a>
+            {% else %}
+              <i>{{ latest_photo_sighting.scientific_name }}</i>
+            {% endif %}
+          </p>
+        {% else %}
+          <p class="identification-scientific">Scientific name unavailable from Wikidata.</p>
+        {% endif %}
+        {% if latest_photo_sighting.confidence_score is not none %}
+          <p class="identification-confidence">
+            Model confidence: {{ "%.1f"|format(latest_photo_sighting.confidence_score * 100) }}%
+          </p>
+          {% if latest_photo_sighting.confidence_score < low_confidence_threshold %}
+            <p class="identification-low-confidence" role="note">
+              Low confidence. Treat this identification as uncertain.
+            </p>
+          {% endif %}
+        {% else %}
+          <p class="identification-confidence">Model confidence unavailable.</p>
+        {% endif %}
+        {% if latest_photo_sighting.wikipedia_description %}
+          <p class="identification-description">{{ latest_photo_sighting.wikipedia_description }}</p>
+        {% else %}
+          <p class="identification-description">Wikipedia did not provide a description for this species.</p>
+        {% endif %}
+        <p class="identification-sources">
+          Sources:
+          {% if latest_photo_sighting.wikipedia_url %}
+            <a href="{{ latest_photo_sighting.wikipedia_url }}" target="_blank" rel="noopener noreferrer">Wikipedia article</a>
+          {% else %}
+            Wikipedia article unavailable
+          {% endif %}
+          {% if latest_photo_sighting.wikidata_url %}
+            · <a href="{{ latest_photo_sighting.wikidata_url }}" target="_blank" rel="noopener noreferrer">Wikidata</a>
+          {% endif %}
+        </p>
+        <p class="identification-disclaimer">AI suggestions can be incorrect.</p>
+      </div>
+    </section>
+  {% endif %}
+
   <div class="dashboard-content-grid">
     <section class="dashboard-panel activity-panel" aria-labelledby="activity-title">
       <div class="panel-heading">

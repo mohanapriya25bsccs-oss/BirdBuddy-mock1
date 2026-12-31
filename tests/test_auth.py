@@ -11,7 +11,15 @@ from PIL import Image
 from itsdangerous import URLSafeTimedSerializer
 
 import app as birdbuddy_app
-from app import BirdIdentificationError, MAX_PHOTO_SIZE, Sighting, User, create_app, db
+from app import (
+    BirdIdentificationError,
+    MAX_PHOTO_SIZE,
+    Sighting,
+    User,
+    WikipediaDetailsError,
+    create_app,
+    db,
+)
 from werkzeug.security import check_password_hash, generate_password_hash
 
 
@@ -217,6 +225,9 @@ def test_init_db_adds_name_to_an_existing_user_table(app):
         sighting = db.session.get(Sighting, 1)
         assert sighting is not None
         assert sighting.photo_filename is None
+        assert sighting.identification_label is None
+        assert sighting.confidence_score is None
+        assert sighting.scientific_name is None
 
 
 def test_forgot_password_sends_link_without_revealing_account_existence(client, app, monkeypatch):
@@ -419,8 +430,23 @@ def _png_photo():
     return image
 
 
+def _wikipedia_details():
+    return {
+        "scientific_name": "Cardinalis cardinalis",
+        "description": "A bird native to North America.",
+        "wikipedia_url": "https://en.wikipedia.org/wiki/Northern_cardinal",
+        "wikidata_url": "https://www.wikidata.org/wiki/Q840",
+        "warning": None,
+    }
+
+
 def test_sighting_photo_is_validated_stored_and_private(monkeypatch, client, app):
-    monkeypatch.setattr(birdbuddy_app, "_identify_bird", lambda _photo: "Northern Cardinal")
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_identify_bird",
+        lambda _photo: ("Northern Cardinal", 0.94),
+    )
+    monkeypatch.setattr(birdbuddy_app, "_fetch_wikipedia_details", lambda _label: _wikipedia_details())
     client.post(
         "/login",
         data={"email": "bird@example.com", "password": "a-strong-test-password"},
@@ -439,6 +465,11 @@ def test_sighting_photo_is_validated_stored_and_private(monkeypatch, client, app
         sighting = db.session.scalar(db.select(Sighting).where(Sighting.species == "Robin"))
         assert sighting is not None
         assert sighting.photo_filename.endswith(".png")
+        assert sighting.identification_label == "Northern Cardinal"
+        assert sighting.confidence_score == pytest.approx(0.94)
+        assert sighting.scientific_name == "Cardinalis cardinalis"
+        assert sighting.wikipedia_description == "A bird native to North America."
+        assert sighting.wikipedia_url == "https://en.wikipedia.org/wiki/Northern_cardinal"
         sighting_id = sighting.id
         stored_photo = os.path.join(app.instance_path, "uploads", sighting.photo_filename)
         assert os.path.isfile(stored_photo)
@@ -473,7 +504,12 @@ def test_sighting_photo_is_validated_stored_and_private(monkeypatch, client, app
 
 
 def test_sighting_species_comes_from_model_prediction(monkeypatch, client, app):
-    monkeypatch.setattr(birdbuddy_app, "_identify_bird", lambda _photo: "Northern Cardinal")
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_identify_bird",
+        lambda _photo: ("Northern Cardinal", 0.95),
+    )
+    monkeypatch.setattr(birdbuddy_app, "_fetch_wikipedia_details", lambda _label: _wikipedia_details())
     client.post(
         "/login",
         data={"email": "bird@example.com", "password": "a-strong-test-password"},
@@ -489,8 +525,72 @@ def test_sighting_species_comes_from_model_prediction(monkeypatch, client, app):
         sighting = db.session.scalar(db.select(Sighting))
         assert sighting is not None
         assert sighting.species == "Northern Cardinal"
+        assert sighting.confidence_score == pytest.approx(0.95)
+        sighting_id = sighting.id
     dashboard = client.get("/dashboard")
     assert b"AI suggestion is Northern Cardinal" in dashboard.data
+    assert b"Cardinalis cardinalis" in dashboard.data
+    assert b"95.0%" in dashboard.data
+    assert b"Wikipedia article" in dashboard.data
+    assert f'src="/sightings/{sighting_id}/photo"'.encode() in dashboard.data
+    assert b"Low confidence" not in dashboard.data
+
+
+def test_dashboard_flags_low_confidence_predictions(monkeypatch, client):
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_identify_bird",
+        lambda _photo: ("Northern Cardinal", 0.42),
+    )
+    monkeypatch.setattr(birdbuddy_app, "_fetch_wikipedia_details", lambda _label: _wikipedia_details())
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    client.post(
+        "/sightings",
+        data={"gallery_photo": (_png_photo(), "bird.png")},
+    )
+
+    dashboard = client.get("/dashboard")
+    assert b"42.0%" in dashboard.data
+    assert b"Low confidence. Treat this identification as uncertain." in dashboard.data
+
+
+def test_wikipedia_failure_keeps_model_result_without_fabricated_details(monkeypatch, client, app):
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_identify_bird",
+        lambda _photo: ("American Robin", 0.82),
+    )
+
+    def fail_wikipedia(_label):
+        raise WikipediaDetailsError("Wikipedia has no matching article for this species.")
+
+    monkeypatch.setattr(birdbuddy_app, "_fetch_wikipedia_details", fail_wikipedia)
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    client.post(
+        "/sightings",
+        data={"gallery_photo": (_png_photo(), "bird.png")},
+    )
+
+    dashboard = client.get("/dashboard")
+    assert b"American Robin" in dashboard.data
+    assert b"82.0%" in dashboard.data
+    assert b"Scientific name unavailable from Wikidata." in dashboard.data
+    assert b"Wikipedia article unavailable" in dashboard.data
+    assert b"Wikipedia has no matching article for this species." in dashboard.data
+    with app.app_context():
+        sighting = db.session.scalar(db.select(Sighting))
+        assert sighting is not None
+        assert sighting.identification_label == "American Robin"
+        assert sighting.scientific_name is None
+        assert sighting.wikipedia_description is None
 
 
 def test_sighting_is_saved_unidentified_when_model_fails(monkeypatch, client, app):
@@ -541,7 +641,40 @@ def test_identification_returns_top_label_from_model_outputs(monkeypatch):
         ),
     )
 
-    assert birdbuddy_app._identify_bird(_png_photo().getvalue()) == "Northern Cardinal"
+    species, confidence = birdbuddy_app._identify_bird(_png_photo().getvalue())
+    assert species == "Northern Cardinal"
+    assert confidence == pytest.approx(np.exp(0.8) / (1 + np.exp(0.8)))
+
+
+def test_wikipedia_details_include_real_scientific_name_and_sources(monkeypatch):
+    def fake_json_fetch(url):
+        if "en.wikipedia.org" in url:
+            return {
+                "type": "standard",
+                "extract": "The American robin is a bird.",
+                "content_urls": {
+                    "desktop": {"page": "https://en.wikipedia.org/wiki/American_robin"}
+                },
+                "wikibase_item": "Q460967",
+            }
+        assert "query.wikidata.org/sparql" in url
+        return {
+            "results": {
+                "bindings": [
+                    {"scientificName": {"value": "Turdus migratorius"}}
+                ]
+            }
+        }
+
+    monkeypatch.setattr(birdbuddy_app, "_fetch_wikimedia_json", fake_json_fetch)
+
+    details = birdbuddy_app._fetch_wikipedia_details("American Robin")
+
+    assert details["scientific_name"] == "Turdus migratorius"
+    assert details["description"] == "The American robin is a bird."
+    assert details["wikipedia_url"] == "https://en.wikipedia.org/wiki/American_robin"
+    assert details["wikidata_url"] == "https://www.wikidata.org/wiki/Q460967"
+    assert details["warning"] is None
 
 
 def test_sighting_rejects_invalid_photo_contents(client, app):

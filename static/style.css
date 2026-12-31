@@ -345,6 +345,16 @@ a { color: inherit; }
 .empty-state-icon { display: grid; width: 46px; height: 46px; margin: 0 auto 13px; place-items: center; border-radius: 15px; background: #edf2e9; color: #68836a; font-size: 28px; }
 .empty-state h3 { margin: 0 0 7px; color: var(--forest); font-family: "Manrope", sans-serif; font-size: 17px; }
 .empty-state p { max-width: 290px; margin: 0 auto; color: #828b80; font-size: 12px; line-height: 1.65; }
+.identification-result { display: grid; grid-template-columns: minmax(150px, .7fr) minmax(0, 1.3fr); gap: 22px; margin: 0 0 20px; padding: 21px; border: 1px solid #e8ebe4; border-radius: 17px; background: var(--white); }
+.identification-result-photo { width: 100%; aspect-ratio: 4 / 3; border-radius: 12px; object-fit: cover; }
+.identification-result-content { min-width: 0; }
+.identification-result-content h2 { margin: 0 0 9px; color: var(--forest); font-family: "Manrope", sans-serif; font-size: 24px; }
+.identification-scientific, .identification-confidence, .identification-sources, .identification-disclaimer { margin: 0 0 8px; color: #69756b; font-size: 12px; line-height: 1.55; }
+.identification-scientific a, .identification-sources a { color: #315f43; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.identification-description { margin: 12px 0; color: #526055; font-size: 13px; line-height: 1.65; }
+.identification-low-confidence { display: inline-block; margin: 0 0 8px; padding: 6px 9px; border-radius: 8px; background: #fff1d9; color: #80530c; font-size: 11px; font-weight: 700; }
+.identification-sources { margin-top: 12px; }
+.identification-disclaimer { margin: 0; color: #92998e; font-size: 10px; }
 .log-panel .panel-eyebrow { margin-bottom: 9px; }
 .log-panel h2 { font-size: 25px; }
 .log-intro { margin: 9px 0 20px; color: #7d867b; font-size: 13px; line-height: 1.6; }
@@ -593,6 +603,8 @@ a { color: inherit; }
   .stat-card { min-height: 155px; padding: 19px 17px; }
   .stat-icon { top: 15px; right: 14px; width: 37px; height: 37px; border-radius: 12px; }
   .dashboard-panel { padding: 19px; }
+  .identification-result { grid-template-columns: 1fr; gap: 16px; padding: 16px; }
+  .identification-result-photo { max-height: 270px; }
   .dashboard-header-actions { gap: 12px; }
   .dashboard-home-link { font-size: 12px; }
   .signout-button { padding: 9px 12px; font-size: 12px; }

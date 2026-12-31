@@ -10,6 +10,9 @@ from functools import lru_cache
 from io import BytesIO
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode, urlparse
+from urllib.request import Request, urlopen
 
 import click
 from flask import (
@@ -30,7 +33,7 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_wtf import CSRFProtect, FlaskForm
 from PIL import Image, ImageOps, UnidentifiedImageError
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from sqlalchemy import func, inspect, select, text, update
+from sqlalchemy import Float, Text, func, inspect, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -51,6 +54,7 @@ MAX_PHOTO_PIXELS = 25_000_000
 PHOTO_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
 BIRD_MODEL_ID = "dennisjooo/Birds-Classifier-EfficientNetB2"
 BIRD_MODEL_REVISION = "4748f6dd9363f45dd2b3ddeb3d5714f54932f7e9"
+LOW_CONFIDENCE_THRESHOLD = 0.6
 
 
 class User(UserMixin, db.Model):
@@ -68,6 +72,12 @@ class Sighting(db.Model):
     species = db.Column(db.String(100))
     notes = db.Column(db.String(500), nullable=False, default="")
     photo_filename = db.Column(db.String(40))
+    identification_label = db.Column(db.String(100))
+    confidence_score = db.Column(Float)
+    scientific_name = db.Column(db.String(200))
+    wikipedia_description = db.Column(Text)
+    wikipedia_url = db.Column(db.String(1000))
+    wikidata_url = db.Column(db.String(1000))
     observed_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -302,10 +312,102 @@ def _identify_bird(image_bytes):
     ):
         raise BirdIdentificationError("The bird model returned an invalid prediction. Try another photo.")
 
-    label = labels[int(np.argmax(scores[0]))].strip()
+    logits = scores[0].astype(np.float64)
+    class_index = int(np.argmax(logits))
+    exponentials = np.exp(logits - np.max(logits))
+    confidence = float(exponentials[class_index] / exponentials.sum())
+    label = labels[class_index].strip()
     if not label:
         raise BirdIdentificationError("The bird model returned an invalid prediction. Try another photo.")
-    return label.title()
+    return label.title(), confidence
+
+
+class WikipediaDetailsError(RuntimeError):
+    pass
+
+
+def _fetch_wikimedia_json(url):
+    request = Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "BirdBuddy/1.0 (https://github.com/mohanapriya25bsccs-oss/BirdBuddy-mock1)",
+        },
+    )
+    try:
+        with urlopen(request, timeout=6) as response:
+            payload = response.read(1_000_001)
+        if len(payload) > 1_000_000:
+            raise WikipediaDetailsError("The reference service returned too much data.")
+        return json.loads(payload)
+    except HTTPError as error:
+        if error.code == 404:
+            raise WikipediaDetailsError("Wikipedia has no matching article for this species.") from error
+        raise WikipediaDetailsError("Wikipedia information could not be retrieved. Try again later.") from error
+    except (URLError, TimeoutError, OSError, ValueError) as error:
+        raise WikipediaDetailsError("Wikipedia information could not be retrieved. Try again later.") from error
+
+
+def _fetch_wikipedia_details(species_name):
+    page_title = quote(species_name.replace(" ", "_"), safe="")
+    summary = _fetch_wikimedia_json(
+        f"https://en.wikipedia.org/api/rest_v1/page/summary/{page_title}"
+    )
+    if not isinstance(summary, dict) or summary.get("type") != "standard":
+        raise WikipediaDetailsError("Wikipedia did not return a matching species article.")
+
+    extract = summary.get("extract")
+    description = extract.strip() if isinstance(extract, str) and extract.strip() else None
+    content_urls = summary.get("content_urls")
+    desktop_urls = content_urls.get("desktop") if isinstance(content_urls, dict) else None
+    wikipedia_url = desktop_urls.get("page") if isinstance(desktop_urls, dict) else None
+    parsed_url = urlparse(wikipedia_url) if isinstance(wikipedia_url, str) else None
+    if (
+        parsed_url is None
+        or parsed_url.scheme != "https"
+        or parsed_url.netloc != "en.wikipedia.org"
+    ):
+        raise WikipediaDetailsError("Wikipedia did not return a valid source link.")
+
+    item_id = summary.get("wikibase_item")
+    scientific_name = None
+    wikidata_url = None
+    warnings = []
+    if isinstance(item_id, str) and re.fullmatch(r"Q[1-9]\d*", item_id):
+        wikidata_url = f"https://www.wikidata.org/wiki/{item_id}"
+        query = (
+            f"SELECT ?scientificName WHERE {{ wd:{item_id} wdt:P225 ?scientificName. }}"
+            " LIMIT 1"
+        )
+        query_url = "https://query.wikidata.org/sparql?" + urlencode(
+            {"query": query, "format": "json"}
+        )
+        try:
+            result = _fetch_wikimedia_json(query_url)
+        except WikipediaDetailsError:
+            warnings.append("The scientific name could not be retrieved from Wikidata.")
+        else:
+            try:
+                bindings = result["results"]["bindings"]
+                scientific_name = bindings[0]["scientificName"]["value"] if bindings else None
+            except (KeyError, IndexError, TypeError):
+                scientific_name = None
+            if not isinstance(scientific_name, str) or not scientific_name.strip():
+                scientific_name = None
+                warnings.append("Wikidata did not provide a scientific name for this species.")
+    else:
+        warnings.append("Wikipedia has no linked Wikidata entry for a scientific name.")
+
+    if description is None:
+        warnings.append("Wikipedia did not provide a description for this species.")
+
+    return {
+        "scientific_name": scientific_name,
+        "description": description,
+        "wikipedia_url": wikipedia_url,
+        "wikidata_url": wikidata_url,
+        "warning": " ".join(warnings) or None,
+    }
 
 
 def _password_reset_serializer():
@@ -592,12 +694,20 @@ def create_app(test_config=None):
             .order_by(Sighting.observed_at.desc(), Sighting.id.desc())
             .limit(6)
         ).all()
+        latest_photo_sighting = db.session.scalar(
+            select(Sighting)
+            .where(user_sightings, Sighting.photo_filename.is_not(None))
+            .order_by(Sighting.observed_at.desc(), Sighting.id.desc())
+            .limit(1)
+        )
         return render_template(
             "dashboard.html",
             form=form,
             total_sightings=total_sightings,
             identified_species=identified_species,
             recent_sightings=recent_sightings,
+            latest_photo_sighting=latest_photo_sighting,
+            low_confidence_threshold=LOW_CONFIDENCE_THRESHOLD,
         )
 
     @app.get("/dashboard")
@@ -622,7 +732,10 @@ def create_app(test_config=None):
             photo_filename = None
             photo_path = None
             identified_species = None
+            confidence_score = None
             identification_error = None
+            wikipedia_details = None
+            wikipedia_error = None
             if uploads:
                 gallery_upload = form.gallery_photo.data
                 photo_field = (
@@ -636,9 +749,14 @@ def create_app(test_config=None):
                     photo_field.errors.append(str(error))
                     return render_dashboard(form), 400
                 try:
-                    identified_species = _identify_bird(photo_bytes)
+                    identified_species, confidence_score = _identify_bird(photo_bytes)
                 except BirdIdentificationError as error:
                     identification_error = error
+                else:
+                    try:
+                        wikipedia_details = _fetch_wikipedia_details(identified_species)
+                    except WikipediaDetailsError as error:
+                        wikipedia_error = error
 
                 photo_filename = f"{uuid.uuid4().hex}.{extension}"
                 upload_directory = os.path.join(app.instance_path, "uploads")
@@ -661,6 +779,14 @@ def create_app(test_config=None):
                     species=species,
                     notes=notes,
                     photo_filename=photo_filename,
+                    identification_label=identified_species,
+                    confidence_score=confidence_score,
+                    scientific_name=(
+                        wikipedia_details["scientific_name"] if wikipedia_details else None
+                    ),
+                    wikipedia_description=wikipedia_details["description"] if wikipedia_details else None,
+                    wikipedia_url=wikipedia_details["wikipedia_url"] if wikipedia_details else None,
+                    wikidata_url=wikipedia_details["wikidata_url"] if wikipedia_details else None,
                 )
             )
             try:
@@ -693,6 +819,11 @@ def create_app(test_config=None):
                 )
             else:
                 flash("Your sighting has been saved.", "success")
+            if wikipedia_error:
+                current_app.logger.warning("Wikipedia detail lookup failed: %s", wikipedia_error)
+                flash(str(wikipedia_error), "error")
+            elif wikipedia_details and wikipedia_details["warning"]:
+                flash(wikipedia_details["warning"], "info")
             return redirect(url_for("dashboard"))
 
         return render_dashboard(form), 400
@@ -757,9 +888,23 @@ def create_app(test_config=None):
                     )
                 )
         sighting_columns = {column["name"] for column in inspect(db.engine).get_columns(Sighting.__tablename__)}
-        if "photo_filename" not in sighting_columns:
-            with db.engine.begin() as connection:
-                connection.execute(text('ALTER TABLE "sighting" ADD COLUMN photo_filename VARCHAR(40)'))
+        sighting_additions = {
+            "photo_filename": "VARCHAR(40)",
+            "identification_label": "VARCHAR(100)",
+            "confidence_score": "FLOAT",
+            "scientific_name": "VARCHAR(200)",
+            "wikipedia_description": "TEXT",
+            "wikipedia_url": "VARCHAR(1000)",
+            "wikidata_url": "VARCHAR(1000)",
+        }
+        for column_name, column_type in sighting_additions.items():
+            if column_name not in sighting_columns:
+                with db.engine.begin() as connection:
+                    connection.execute(
+                        text(
+                            f'ALTER TABLE "sighting" ADD COLUMN "{column_name}" {column_type}'
+                        )
+                    )
         click.echo("Database tables created or updated.")
 
     @app.cli.command("create-user")

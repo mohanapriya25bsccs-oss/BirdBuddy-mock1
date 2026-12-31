@@ -44,8 +44,8 @@ secret key outside source control.
 
 If upgrading a database created by an earlier version, run
 `flask --app app init-db` once before starting the server; it adds the name
-and password-reset nonce columns, adds the sighting photo column, and uses
-each existing email's local part as a starting display name.
+and password-reset nonce columns, the sighting photo and identification-result
+columns, and uses each existing email's local part as a starting display name.
 
 The public homepage is available at <http://127.0.0.1:5000/>.
 
@@ -59,8 +59,8 @@ unidentified bird. Add a JPEG, PNG, or WebP photo from the gallery or camera;
 the dashboard previews it before saving. Photos are limited to 5 MB, validated
 as images on the server, stored privately, and only served to their owner.
 New databases get the `sighting` table through `flask --app app init-db`.
-Existing databases should rerun that command to add the photo column. Empty
-dashboards show guidance instead of sample data.
+Existing databases should rerun that command to add the photo and identification
+columns. Empty dashboards show guidance instead of sample data.
 
 ### Bird identification
 
@@ -70,8 +70,12 @@ ONNX model locally on the application server. The first photo may take longer
 while the model files are downloaded and cached from Hugging Face; subsequent
 predictions use the local cache. No uploaded photo is sent to a third-party
 inference API. A model prediction fills the species field only when no species
-was entered manually, and the dashboard clearly reports when identification
-cannot run. Predictions are suggestions and can be incorrect.
+was entered manually. Results show the uploaded image, predicted bird, model
+confidence, and a low-confidence warning for scores below 60%. Bird descriptions
+come from Wikipedia and scientific names from its linked Wikidata entry; both
+sources are linked in the result. Unavailable reference details are left blank
+and reported rather than fabricated. Predictions are suggestions and can be
+incorrect.
 
 ## Configuration
 
