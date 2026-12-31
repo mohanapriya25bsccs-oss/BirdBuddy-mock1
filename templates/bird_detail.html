@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+
+{% block title %}{{ common_name }} | BirdBuddy{% endblock %}
+
+{% block content %}
+<main class="dashboard dashboard-page bird-detail-page">
+  <header class="dashboard-header">
+    {% include "_brand.html" %}
+    <div class="dashboard-header-actions">
+      <a class="dashboard-home-link" href="{{ url_for('bird_library') }}">Bird library</a>
+      <a class="dashboard-home-link" href="{{ url_for('dashboard') }}">Your space</a>
+      <form method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="signout-button" type="submit">Sign out</button>
+      </form>
+    </div>
+  </header>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="notice notice-{{ category }}" role="status">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  <section class="bird-detail-hero">
+    {% if photo_sighting %}
+      <img
+        class="bird-detail-photo"
+        src="{{ url_for('sighting_photo', sighting_id=photo_sighting.id) }}"
+        alt="Your photo of {{ common_name }}"
+      >
+    {% else %}
+      <div class="bird-detail-photo-unavailable">Not available</div>
+    {% endif %}
+    <div class="bird-detail-heading">
+      <p class="dashboard-kicker">BIRD LIBRARY</p>
+      <h1>{{ common_name }}</h1>
+      <p class="bird-detail-scientific">
+        Scientific name:
+        {% if scientific_name %}<i>{{ scientific_name }}</i>{% else %}Not available{% endif %}
+      </p>
+      {% if profile and profile.description %}
+        <p class="bird-detail-description">{{ profile.description }}</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="bird-detail-facts" aria-label="Information about {{ common_name }}">
+    <article class="bird-fact-card">
+      <h2>Habitat</h2>
+      <p>{{ profile.habitat if profile and profile.habitat else "Not available" }}</p>
+    </article>
+    <article class="bird-fact-card">
+      <h2>Food</h2>
+      <p>{{ profile.food if profile and profile.food else "Not available" }}</p>
+    </article>
+    <article class="bird-fact-card">
+      <h2>Characteristics</h2>
+      <p>{{ profile.characteristics if profile and profile.characteristics else "Not available" }}</p>
+    </article>
+    <article class="bird-fact-card">
+      <h2>Interesting facts</h2>
+      <p>{{ profile.interesting_facts if profile and profile.interesting_facts else "Not available" }}</p>
+    </article>
+  </section>
+
+  <footer class="bird-detail-source">
+    <p>
+      Wikipedia excerpts are shortened for readability and shared under
+      <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a>.
+    </p>
+    <p>
+      Source:
+      {% if profile and profile.wikipedia_url %}
+        <a href="{{ profile.wikipedia_url }}" target="_blank" rel="noopener noreferrer">Wikipedia: {{ profile.common_name }}</a>
+      {% else %}
+        Not available
+      {% endif %}
+      {% if profile and profile.wikidata_url %}
+        <br>Scientific name source:
+        <a href="{{ profile.wikidata_url }}" target="_blank" rel="noopener noreferrer">Wikidata</a>
+      {% endif %}
+    </p>
+  </footer>
+</main>
+{% endblock %}

@@ -60,7 +60,8 @@ the dashboard previews it before saving. Photos are limited to 5 MB, validated
 as images on the server, stored privately, and only served to their owner.
 New databases get the `sighting` table through `flask --app app init-db`.
 Existing databases should rerun that command to add the photo and identification
-columns. Empty dashboards show guidance instead of sample data.
+columns and create the cached bird-profile table. Empty dashboards show guidance
+instead of sample data.
 
 ### Bird identification
 
@@ -76,6 +77,15 @@ come from Wikipedia and scientific names from its linked Wikidata entry; both
 sources are linked in the result. Unavailable reference details are left blank
 and reported rather than fabricated. Predictions are suggestions and can be
 incorrect.
+
+## Bird library
+
+The authenticated Bird library lists distinct species from the signed-in user's
+sightings and opens a page for each one. Habitat, diet, description, and behavior
+excerpts are taken only from matching Wikipedia article sections; missing
+sections display **Not available**. Pages link to their Wikipedia article and
+include attribution to the CC BY-SA 4.0 license. Article details are cached in
+SQLite, and a failed lookup is shown rather than replaced with generated text.
 
 ## Configuration
 

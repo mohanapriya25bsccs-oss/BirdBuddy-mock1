@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+
+{% block title %}Bird library | BirdBuddy{% endblock %}
+
+{% block content %}
+<main class="dashboard dashboard-page bird-library-page">
+  <header class="dashboard-header">
+    {% include "_brand.html" %}
+    <div class="dashboard-header-actions">
+      <a class="dashboard-home-link" href="{{ url_for('dashboard') }}">Your space</a>
+      <a class="dashboard-home-link" href="{{ url_for('index') }}">Home</a>
+      <form method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="signout-button" type="submit">Sign out</button>
+      </form>
+    </div>
+  </header>
+
+  <section class="dashboard-welcome">
+    <p class="dashboard-kicker">YOUR BIRDBUDDY LIBRARY</p>
+    <h1>Birds you've<br><span>gotten to know.</span></h1>
+    <p>Explore the birds recorded in your sightings. Details are sourced from Wikipedia.</p>
+  </section>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="notice notice-{{ category }}" role="status">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  {% if birds %}
+    <section class="bird-library-grid" aria-label="Birds in your library">
+      {% for bird in birds %}
+        <a
+          class="bird-library-card"
+          href="{{ url_for('bird_detail', species_name=bird.species_key) }}"
+        >
+          <span class="bird-library-mark" aria-hidden="true"></span>
+          <span class="bird-library-card-copy">
+            <strong>{{ bird.common_name }}</strong>
+            <span>{{ bird.sighting_count }} {% if bird.sighting_count == 1 %}sighting{% else %}sightings{% endif %}</span>
+          </span>
+        </a>
+      {% endfor %}
+    </section>
+  {% else %}
+    <section class="dashboard-panel bird-library-empty">
+      <h2>Your library is waiting.</h2>
+      <p>Log a sighting and add a species name or a bird photo to start your library.</p>
+      <a class="submit-button" href="{{ url_for('dashboard') }}">Log a sighting</a>
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

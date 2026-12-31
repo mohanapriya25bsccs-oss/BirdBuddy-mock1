@@ -13,6 +13,7 @@ from itsdangerous import URLSafeTimedSerializer
 import app as birdbuddy_app
 from app import (
     BirdIdentificationError,
+    BirdProfile,
     MAX_PHOTO_SIZE,
     Sighting,
     User,
@@ -651,6 +652,7 @@ def test_wikipedia_details_include_real_scientific_name_and_sources(monkeypatch)
         if "en.wikipedia.org" in url:
             return {
                 "type": "standard",
+                "titles": {"canonical": "American robin"},
                 "extract": "The American robin is a bird.",
                 "content_urls": {
                     "desktop": {"page": "https://en.wikipedia.org/wiki/American_robin"}
@@ -675,6 +677,156 @@ def test_wikipedia_details_include_real_scientific_name_and_sources(monkeypatch)
     assert details["wikipedia_url"] == "https://en.wikipedia.org/wiki/American_robin"
     assert details["wikidata_url"] == "https://www.wikidata.org/wiki/Q460967"
     assert details["warning"] is None
+
+
+def test_bird_article_sections_are_extracted_only_from_matching_sections(monkeypatch):
+    extract = (
+        "Intro text.\n\n"
+        "== Description ==\nBrown feathers and a red breast.\n\n"
+        "== Distribution and habitat ==\nWoodland and open farmland.\n\n"
+        "== Behavior ==\nIt sings at dawn.\n\n"
+        "=== Diet ===\nIt eats insects and berries."
+    )
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_fetch_wikipedia_details",
+        lambda _name: {
+            "scientific_name": "Turdus migratorius",
+            "description": "A bird.",
+            "wikipedia_url": "https://en.wikipedia.org/wiki/American_robin",
+            "wikidata_url": "https://www.wikidata.org/wiki/Q460967",
+            "wikipedia_title": "American robin",
+            "warning": None,
+        },
+    )
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_fetch_wikimedia_json",
+        lambda _url: {
+            "query": {
+                "pages": [
+                    {
+                        "title": "American robin",
+                        "extract": extract,
+                    }
+                ]
+            }
+        },
+    )
+
+    details = birdbuddy_app._fetch_bird_library_details("American Robin")
+
+    assert details["habitat"] == "Woodland and open farmland."
+    assert details["food"] == "It eats insects and berries."
+    assert details["characteristics"] == "Brown feathers and a red breast."
+    assert details["interesting_facts"] == "It sings at dawn."
+    assert details["wikipedia_url"] == "https://en.wikipedia.org/wiki/American_robin"
+
+
+def test_bird_library_lists_only_the_signed_in_users_species(client, app):
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.flush()
+        db.session.add_all(
+            [
+                Sighting(user_id=1, species="Robin"),
+                Sighting(user_id=other_user.id, species="Blue jay"),
+            ]
+        )
+        db.session.commit()
+
+    assert client.get("/birds").status_code == 302
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    response = client.get("/birds")
+
+    assert response.status_code == 200
+    assert b"Robin" in response.data
+    assert b"Blue jay" not in response.data
+    assert b"/birds/robin" in response.data
+    assert client.get("/birds/blue%20jay").status_code == 404
+
+
+def test_bird_detail_fetches_and_caches_wikipedia_profile(monkeypatch, client, app):
+    details = {
+        "scientific_name": "Turdus migratorius",
+        "description": "A migratory bird.",
+        "habitat": "Woodland and open farmland.",
+        "food": "Insects and berries.",
+        "characteristics": "Brown back and reddish-orange breast.",
+        "interesting_facts": "It sings at dawn.",
+        "wikipedia_url": "https://en.wikipedia.org/wiki/American_robin",
+        "wikidata_url": "https://www.wikidata.org/wiki/Q460967",
+    }
+    fetches = []
+
+    def fetch_profile(name):
+        fetches.append(name)
+        return details
+
+    monkeypatch.setattr(birdbuddy_app, "_fetch_bird_library_details", fetch_profile)
+    with app.app_context():
+        db.session.add(Sighting(user_id=1, species="American Robin"))
+        db.session.commit()
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    response = client.get("/birds/american%20robin")
+    second_response = client.get("/birds/american%20robin")
+
+    assert response.status_code == 200
+    assert b"Woodland and open farmland." in response.data
+    assert b"Insects and berries." in response.data
+    assert b"Brown back and reddish-orange breast." in response.data
+    assert b"It sings at dawn." in response.data
+    assert b"Turdus migratorius" in response.data
+    assert b"https://en.wikipedia.org/wiki/American_robin" in response.data
+    assert b"CC BY-SA 4.0" in response.data
+    assert second_response.status_code == 200
+    assert fetches == ["American Robin"]
+    with app.app_context():
+        profile = db.session.get(BirdProfile, "american robin")
+        assert profile is not None
+        assert profile.food == "Insects and berries."
+
+
+def test_bird_detail_displays_not_available_for_missing_wikipedia_sections(monkeypatch, client, app):
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_fetch_bird_library_details",
+        lambda _name: {
+            "scientific_name": None,
+            "description": None,
+            "habitat": None,
+            "food": None,
+            "characteristics": None,
+            "interesting_facts": None,
+            "wikipedia_url": "https://en.wikipedia.org/wiki/Unknown_bird",
+            "wikidata_url": None,
+        },
+    )
+    with app.app_context():
+        db.session.add(Sighting(user_id=1, species="Unknown bird"))
+        db.session.commit()
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    response = client.get("/birds/unknown%20bird")
+
+    assert response.status_code == 200
+    assert response.data.count(b"Not available") >= 5
+    assert b"https://en.wikipedia.org/wiki/Unknown_bird" in response.data
 
 
 def test_sighting_rejects_invalid_photo_contents(client, app):

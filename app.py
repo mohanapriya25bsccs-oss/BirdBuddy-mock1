@@ -86,6 +86,24 @@ class Sighting(db.Model):
     )
 
 
+class BirdProfile(db.Model):
+    species_key = db.Column(db.String(100), primary_key=True)
+    common_name = db.Column(db.String(100), nullable=False)
+    scientific_name = db.Column(db.String(200))
+    description = db.Column(Text)
+    habitat = db.Column(Text)
+    food = db.Column(Text)
+    characteristics = db.Column(Text)
+    interesting_facts = db.Column(Text)
+    wikipedia_url = db.Column(db.String(1000))
+    wikidata_url = db.Column(db.String(1000))
+    updated_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
 class LoginForm(FlaskForm):
     email = StringField(
         "Email address",
@@ -356,6 +374,13 @@ def _fetch_wikipedia_details(species_name):
     if not isinstance(summary, dict) or summary.get("type") != "standard":
         raise WikipediaDetailsError("Wikipedia did not return a matching species article.")
 
+    titles = summary.get("titles")
+    wikipedia_title = titles.get("canonical") if isinstance(titles, dict) else None
+    if not isinstance(wikipedia_title, str) or not wikipedia_title.strip():
+        wikipedia_title = summary.get("title")
+    if not isinstance(wikipedia_title, str) or not wikipedia_title.strip():
+        raise WikipediaDetailsError("Wikipedia did not return a matching species article.")
+
     extract = summary.get("extract")
     description = extract.strip() if isinstance(extract, str) and extract.strip() else None
     content_urls = summary.get("content_urls")
@@ -405,9 +430,108 @@ def _fetch_wikipedia_details(species_name):
         "scientific_name": scientific_name,
         "description": description,
         "wikipedia_url": wikipedia_url,
+        "wikipedia_title": wikipedia_title,
         "wikidata_url": wikidata_url,
         "warning": " ".join(warnings) or None,
     }
+
+
+def _article_sections(extract):
+    sections = {}
+    current_section = None
+    for line in extract.splitlines():
+        heading = re.fullmatch(r"^(={2,6})\s*(.*?)\s*\1$", line.strip())
+        if heading:
+            current_section = heading.group(2).strip().casefold()
+            sections.setdefault(current_section, [])
+        elif current_section and line.strip():
+            sections[current_section].append(line.strip())
+    return sections
+
+
+def _article_excerpt(sections, headings):
+    for heading in headings:
+        content = " ".join(sections.get(heading, ())).strip()
+        if content:
+            if len(content) > 2000:
+                content = content[:2000].rsplit(" ", 1)[0].rstrip() + "..."
+            return content
+    return None
+
+
+def _fetch_bird_library_details(species_name):
+    reference = _fetch_wikipedia_details(species_name)
+    response_url = "https://en.wikipedia.org/w/api.php?" + urlencode(
+        {
+            "action": "query",
+            "titles": reference["wikipedia_title"],
+            "prop": "extracts",
+            "explaintext": "1",
+            "exsectionformat": "wiki",
+            "format": "json",
+            "formatversion": "2",
+        }
+    )
+    response = _fetch_wikimedia_json(response_url)
+    try:
+        page = response["query"]["pages"][0]
+        title = page["title"]
+        extract = page["extract"]
+    except (IndexError, KeyError, TypeError) as error:
+        raise WikipediaDetailsError("Wikipedia did not return an article for this bird.") from error
+    if "missing" in page or not isinstance(title, str) or not isinstance(extract, str):
+        raise WikipediaDetailsError("Wikipedia did not return an article for this bird.")
+
+    sections = _article_sections(extract)
+    return {
+        "habitat": _article_excerpt(
+            sections,
+            ("distribution and habitat", "habitat and distribution", "habitat", "distribution"),
+        ),
+        "food": _article_excerpt(sections, ("diet", "diet and feeding", "feeding", "food")),
+        "characteristics": _article_excerpt(
+            sections,
+            ("description", "physical characteristics", "characteristics", "appearance"),
+        ),
+        "interesting_facts": _article_excerpt(
+            sections,
+            ("behavior", "behaviour", "vocalization", "vocalisation", "breeding", "in culture", "ecology"),
+        ),
+        "scientific_name": reference["scientific_name"],
+        "description": reference["description"],
+        "wikipedia_url": reference["wikipedia_url"],
+        "wikidata_url": reference["wikidata_url"],
+    }
+
+
+def _get_or_fetch_bird_profile(species_name):
+    species_key = species_name.strip().lower()
+    profile = db.session.get(BirdProfile, species_key)
+    if profile is not None:
+        return profile
+
+    details = _fetch_bird_library_details(species_name)
+    profile = BirdProfile(
+        species_key=species_key,
+        common_name=species_name.strip(),
+        scientific_name=details["scientific_name"],
+        description=details["description"],
+        habitat=details["habitat"],
+        food=details["food"],
+        characteristics=details["characteristics"],
+        interesting_facts=details["interesting_facts"],
+        wikipedia_url=details["wikipedia_url"],
+        wikidata_url=details["wikidata_url"],
+    )
+    db.session.add(profile)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        profile = db.session.get(BirdProfile, species_key)
+        if profile is None:
+            raise
+    return profile
 
 
 def _password_reset_serializer():
@@ -714,6 +838,92 @@ def create_app(test_config=None):
     @login_required
     def dashboard():
         return render_dashboard(SightingForm())
+
+    @app.get("/birds")
+    @login_required
+    def bird_library():
+        species_key = func.lower(func.trim(Sighting.species))
+        rows = db.session.execute(
+            select(
+                species_key.label("species_key"),
+                func.min(func.trim(Sighting.species)).label("common_name"),
+                func.count(Sighting.id).label("sighting_count"),
+            )
+            .where(
+                Sighting.user_id == current_user.id,
+                Sighting.species.is_not(None),
+                func.trim(Sighting.species) != "",
+            )
+            .group_by(species_key)
+            .order_by(func.min(func.trim(Sighting.species)))
+        ).all()
+        birds = [
+            {
+                "species_key": row.species_key,
+                "common_name": row.common_name,
+                "sighting_count": row.sighting_count,
+            }
+            for row in rows
+        ]
+        return render_template("birds.html", birds=birds)
+
+    @app.get("/birds/<path:species_name>")
+    @login_required
+    def bird_detail(species_name):
+        species_key = species_name.strip().lower()
+        if not species_key:
+            abort(404)
+
+        user_species = func.lower(func.trim(Sighting.species)) == species_key
+        bird_sighting = db.session.scalar(
+            select(Sighting)
+            .where(
+                Sighting.user_id == current_user.id,
+                user_species,
+            )
+            .order_by(Sighting.observed_at.desc(), Sighting.id.desc())
+            .limit(1)
+        )
+        if bird_sighting is None:
+            abort(404)
+
+        photo_sighting = db.session.scalar(
+            select(Sighting)
+            .where(
+                Sighting.user_id == current_user.id,
+                user_species,
+                Sighting.photo_filename.is_not(None),
+            )
+            .order_by(Sighting.observed_at.desc(), Sighting.id.desc())
+            .limit(1)
+        )
+        scientific_name = db.session.scalar(
+            select(Sighting.scientific_name)
+            .where(
+                Sighting.user_id == current_user.id,
+                user_species,
+                Sighting.scientific_name.is_not(None),
+            )
+            .order_by(Sighting.observed_at.desc(), Sighting.id.desc())
+            .limit(1)
+        )
+        profile = db.session.get(BirdProfile, species_key)
+        if profile is None:
+            try:
+                profile = _get_or_fetch_bird_profile(bird_sighting.species)
+            except WikipediaDetailsError as error:
+                current_app.logger.warning("Bird library lookup failed: %s", error)
+                flash(str(error), "error")
+        if profile and profile.scientific_name:
+            scientific_name = profile.scientific_name
+
+        return render_template(
+            "bird_detail.html",
+            common_name=bird_sighting.species.strip(),
+            scientific_name=scientific_name,
+            profile=profile,
+            photo_sighting=photo_sighting,
+        )
 
     @app.post("/sightings")
     @login_required
