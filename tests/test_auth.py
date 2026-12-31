@@ -754,6 +754,68 @@ def test_bird_library_lists_only_the_signed_in_users_species(client, app):
     assert client.get("/birds/blue%20jay").status_code == 404
 
 
+def test_bird_library_search_matches_names_scientific_names_and_habitat(
+    monkeypatch, client, app
+):
+    profile_fetches = []
+
+    def fetch_profile(name):
+        profile_fetches.append(name)
+        if name == "American Robin":
+            return {
+                "scientific_name": "Turdus migratorius",
+                "description": None,
+                "habitat": "Woodlands and open fields",
+                "food": None,
+                "characteristics": None,
+                "interesting_facts": None,
+                "wikipedia_url": "https://en.wikipedia.org/wiki/American_robin",
+                "wikidata_url": None,
+            }
+        return {
+            "scientific_name": "Ardea herodias",
+            "description": None,
+            "habitat": "Marshes and wetlands",
+            "food": None,
+            "characteristics": None,
+            "interesting_facts": None,
+            "wikipedia_url": "https://en.wikipedia.org/wiki/Green_heron",
+            "wikidata_url": None,
+        }
+
+    monkeypatch.setattr(birdbuddy_app, "_fetch_bird_library_details", fetch_profile)
+    with app.app_context():
+        db.session.add_all(
+            [
+                Sighting(user_id=1, species="American Robin"),
+                Sighting(user_id=1, species="Green Heron"),
+            ]
+        )
+        db.session.commit()
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    for query in ("american", "Turdus migratorius", "open fields"):
+        response = client.get("/birds", query_string={"q": query})
+
+        assert response.status_code == 200
+        assert b"American Robin" in response.data
+        assert b"Green Heron" not in response.data
+        assert b'name="q"' in response.data
+
+    assert profile_fetches == ["American Robin", "Green Heron"]
+
+    no_match = client.get("/birds", query_string={"q": "desert"})
+
+    assert no_match.status_code == 200
+    assert b"No birds match that search." in no_match.data
+    assert b"different bird name, scientific name, or habitat" in no_match.data
+    assert b"Green Heron" not in no_match.data
+    assert profile_fetches == ["American Robin", "Green Heron"]
+
+
 def test_bird_detail_fetches_and_caches_wikipedia_profile(monkeypatch, client, app):
     details = {
         "scientific_name": "Turdus migratorius",

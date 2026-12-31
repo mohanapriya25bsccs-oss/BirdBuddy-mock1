@@ -30,6 +30,26 @@
     {% endif %}
   {% endwith %}
 
+  {% if has_birds %}
+    <form class="bird-library-search" action="{{ url_for('bird_library') }}" method="get" role="search">
+      <div class="bird-library-search-field">
+        <label for="bird-search">Search birds</label>
+        <input
+          id="bird-search"
+          name="q"
+          type="search"
+          value="{{ search_query }}"
+          placeholder="Name, scientific name, or habitat"
+          maxlength="100"
+        >
+      </div>
+      <button class="submit-button" type="submit">Search</button>
+      {% if search_query %}
+        <a class="bird-library-clear-search" href="{{ url_for('bird_library') }}">Clear</a>
+      {% endif %}
+    </form>
+  {% endif %}
+
   {% if birds %}
     <section class="bird-library-grid" aria-label="Birds in your library">
       {% for bird in birds %}
@@ -44,6 +64,12 @@
           </span>
         </a>
       {% endfor %}
+    </section>
+  {% elif search_query %}
+    <section class="dashboard-panel bird-library-empty" role="status">
+      <h2>No birds match that search.</h2>
+      <p>Try a different bird name, scientific name, or habitat.</p>
+      <a class="submit-button" href="{{ url_for('bird_library') }}">Clear search</a>
     </section>
   {% else %}
     <section class="dashboard-panel bird-library-empty">

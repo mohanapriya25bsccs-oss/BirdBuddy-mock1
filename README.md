@@ -81,11 +81,14 @@ incorrect.
 ## Bird library
 
 The authenticated Bird library lists distinct species from the signed-in user's
-sightings and opens a page for each one. Habitat, diet, description, and behavior
-excerpts are taken only from matching Wikipedia article sections; missing
-sections display **Not available**. Pages link to their Wikipedia article and
-include attribution to the CC BY-SA 4.0 license. Article details are cached in
-SQLite, and a failed lookup is shown rather than replaced with generated text.
+sightings and opens a page for each one. Search matches common names, scientific
+names, and habitat; missing bird profiles are fetched from Wikipedia when needed
+and cached in SQLite. Habitat, diet, description, and behavior excerpts are
+taken only from matching Wikipedia article sections; missing sections display
+**Not available**. Pages link to their Wikipedia article and include attribution
+to the CC BY-SA 4.0 license. Failed lookups are reported, and search results
+indicate when they may be incomplete rather than replacing missing details with
+generated text.
 
 ## Configuration
 

@@ -843,12 +843,19 @@ def create_app(test_config=None):
     @login_required
     def bird_library():
         species_key = func.lower(func.trim(Sighting.species))
-        rows = db.session.execute(
+        search_query = request.args.get("q", "").strip()[:100]
+        search_term = search_query.casefold()
+        library_query = (
             select(
                 species_key.label("species_key"),
                 func.min(func.trim(Sighting.species)).label("common_name"),
                 func.count(Sighting.id).label("sighting_count"),
+                func.max(Sighting.scientific_name).label("sighting_scientific_name"),
+                func.max(BirdProfile.scientific_name).label("profile_scientific_name"),
+                func.max(BirdProfile.habitat).label("habitat"),
             )
+            .select_from(Sighting)
+            .outerjoin(BirdProfile, BirdProfile.species_key == species_key)
             .where(
                 Sighting.user_id == current_user.id,
                 Sighting.species.is_not(None),
@@ -856,16 +863,55 @@ def create_app(test_config=None):
             )
             .group_by(species_key)
             .order_by(func.min(func.trim(Sighting.species)))
-        ).all()
-        birds = [
-            {
-                "species_key": row.species_key,
-                "common_name": row.common_name,
-                "sighting_count": row.sighting_count,
-            }
-            for row in rows
-        ]
-        return render_template("birds.html", birds=birds)
+        )
+        rows = db.session.execute(library_query).all()
+        has_birds = bool(rows)
+        if search_term:
+            lookup_failed = False
+            for row in rows:
+                if db.session.get(BirdProfile, row.species_key) is None:
+                    try:
+                        _get_or_fetch_bird_profile(row.common_name)
+                    except WikipediaDetailsError as error:
+                        current_app.logger.warning(
+                            "Bird library search lookup failed for %s: %s",
+                            row.common_name,
+                            error,
+                        )
+                        lookup_failed = True
+            if lookup_failed:
+                flash(
+                    "Some bird details could not be loaded, so search results may be incomplete.",
+                    "warning",
+                )
+            rows = db.session.execute(library_query).all()
+        birds = []
+        for row in rows:
+            searchable_values = (
+                row.common_name,
+                row.sighting_scientific_name,
+                row.profile_scientific_name,
+                row.habitat,
+            )
+            if search_term and not any(
+                search_term in value.casefold()
+                for value in searchable_values
+                if isinstance(value, str)
+            ):
+                continue
+            birds.append(
+                {
+                    "species_key": row.species_key,
+                    "common_name": row.common_name,
+                    "sighting_count": row.sighting_count,
+                }
+            )
+        return render_template(
+            "birds.html",
+            birds=birds,
+            has_birds=has_birds,
+            search_query=search_query,
+        )
 
     @app.get("/birds/<path:species_name>")
     @login_required
