@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+
+{% block title %}Notifications | BirdBuddy{% endblock %}
+
+{% block content %}
+<main class="dashboard dashboard-page notifications-page">
+  <header class="dashboard-header">
+    {% include "_brand.html" %}
+    <div class="dashboard-header-actions">
+      <a class="dashboard-home-link" href="{{ url_for('dashboard') }}">Your space</a>
+      <a class="dashboard-home-link" href="{{ url_for('migration_estimates') }}">Seasonal estimates</a>
+      <form method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="signout-button" type="submit">Sign out</button>
+      </form>
+    </div>
+  </header>
+
+  <section class="dashboard-welcome">
+    <p class="dashboard-kicker">YOUR BIRDBUDDY UPDATES</p>
+    <h1>Birdwatching<br><span>notifications.</span></h1>
+    <p>New sightings and available seasonal estimates, kept private to your account.</p>
+  </section>
+
+  {% if notifications %}
+    <section class="notifications-list" aria-label="Your notifications">
+      {% for notification in notifications %}
+        <article class="notification-card{% if notification.is_read %} notification-read{% endif %}">
+          <div class="notification-copy">
+            <div class="notification-meta">
+              <span class="notification-kind">
+                {% if notification.kind == "migration" %}Seasonal estimates{% else %}Birdwatching{% endif %}
+              </span>
+              {% if notification.is_read %}
+                <span class="notification-status">Read</span>
+              {% else %}
+                <span class="notification-status notification-unread">Unread</span>
+              {% endif %}
+            </div>
+            <h2>{{ notification.title }}</h2>
+            <p>{{ notification.body }}</p>
+            <time datetime="{{ notification.created_at.isoformat() }}">
+              {{ notification.created_at.strftime("%b %d, %Y · %I:%M %p") }}
+            </time>
+          </div>
+          {% if not notification.is_read %}
+            <form method="post" action="{{ url_for('mark_notification_read', notification_id=notification.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="notification-read-button" type="submit">Mark as read</button>
+            </form>
+          {% endif %}
+        </article>
+      {% endfor %}
+    </section>
+  {% else %}
+    <section class="dashboard-panel empty-state notifications-empty">
+      <span class="empty-state-icon" aria-hidden="true">✦</span>
+      <h3>You’re all caught up</h3>
+      <p>New sighting and seasonal estimate updates will appear here when available.</p>
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

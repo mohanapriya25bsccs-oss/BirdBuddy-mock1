@@ -15,6 +15,7 @@ from itsdangerous import URLSafeTimedSerializer
 
 import app as birdbuddy_app
 from app import (
+    AppNotification,
     BirdAudioIdentificationError,
     BirdFavorite,
     BirdGeoEstimationError,
@@ -385,6 +386,10 @@ def test_dashboard_shows_empty_states_for_new_user(client):
     assert b'capture="environment"' in response.data
     assert b'name="observed_on"' in response.data
     assert b'type="date"' in response.data
+    assert b'href="/notifications"' in response.data
+    notifications = client.get("/notifications")
+    assert notifications.status_code == 200
+    assert b"You\xe2\x80\x99re all caught up" in notifications.data
 
 
 def test_dashboard_counts_distinct_species_and_logs_real_sightings(client, app):
@@ -419,6 +424,82 @@ def test_dashboard_counts_distinct_species_and_logs_real_sightings(client, app):
         assert all(record.observed_at.date().isoformat() == "2026-06-02" for record in records)
         assert records[0].species == "Northern Cardinal"
         assert records[2].species is None
+
+
+def test_sighting_creates_a_private_birdwatching_notification(client, app):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    response = client.post(
+        "/sightings",
+        data={"species": "American Robin", "observed_on": "2026-06-02"},
+    )
+
+    assert response.status_code == 302
+    with app.app_context():
+        notifications = db.session.scalars(db.select(AppNotification)).all()
+        assert len(notifications) == 1
+        assert notifications[0].user_id == 1
+        assert notifications[0].kind == "birdwatching"
+        assert notifications[0].body == "American Robin sighting saved to your journal."
+        assert notifications[0].dedupe_key == "birdwatching:sighting:1"
+
+
+def test_notifications_are_private_and_mark_read_is_idempotent(client, app):
+    with app.app_context():
+        owner_notification = AppNotification(
+            user_id=1,
+            kind="birdwatching",
+            title="Your private update",
+            body="A private sighting update.",
+            dedupe_key="test:owner",
+        )
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.flush()
+        other_notification = AppNotification(
+            user_id=other_user.id,
+            kind="birdwatching",
+            title="Another user's update",
+            body="This update must remain private.",
+            dedupe_key="test:other",
+        )
+        db.session.add_all([owner_notification, other_notification])
+        db.session.commit()
+        owner_notification_id = owner_notification.id
+        other_notification_id = other_notification.id
+
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    page = client.get("/notifications")
+
+    assert page.status_code == 200
+    assert b"Your private update" in page.data
+    assert b"Another user's update" not in page.data
+    assert b"Mark as read" in page.data
+    dashboard = client.get("/dashboard")
+    assert b'aria-label="1 unread"' in dashboard.data
+    assert client.post(
+        f"/notifications/{other_notification_id}/read"
+    ).status_code == 404
+    assert client.post(
+        f"/notifications/{owner_notification_id}/read"
+    ).status_code == 302
+    assert client.post(
+        f"/notifications/{owner_notification_id}/read"
+    ).status_code == 302
+    with app.app_context():
+        assert db.session.get(AppNotification, owner_notification_id).is_read is True
+        assert db.session.get(AppNotification, other_notification_id).is_read is False
+    assert b"notification-count" not in client.get("/dashboard").data
 
 
 def test_sighting_log_requires_a_valid_observed_date(client, app):
@@ -1884,6 +1965,76 @@ def test_seasonal_estimates_prefill_only_the_users_latest_location(
     assert b"American Robin" in results.data
     assert b"BirdNET score: 0.820 (not a probability)" in results.data
     assert b"not proof that a bird is present or migrating" in results.data
+
+
+def test_migration_notifications_are_deduplicated_and_skip_empty_or_failed_results(
+    monkeypatch, client, app
+):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    monkeypatch.setattr(birdbuddy_app, "_birdnet_week_for_date", lambda _today: 19)
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_estimate_seasonal_birds",
+        lambda *_args: [
+            {
+                "common_name": "American Robin",
+                "scientific_name": "Turdus migratorius",
+                "score": 0.82,
+            }
+        ],
+    )
+    data = {
+        "latitude": "35.5",
+        "longitude": "-120.25",
+        "submit": "Show seasonal estimates",
+    }
+
+    assert client.post("/migration-estimates", data=data).status_code == 200
+    assert client.post("/migration-estimates", data=data).status_code == 200
+
+    with app.app_context():
+        notifications = db.session.scalars(db.select(AppNotification)).all()
+        assert len(notifications) == 1
+        assert notifications[0].kind == "migration"
+        assert "American Robin" in notifications[0].body
+        assert "not confirmed migration" in notifications[0].body
+        assert "35.5" not in notifications[0].dedupe_key
+
+    monkeypatch.setattr(
+        birdbuddy_app, "_estimate_seasonal_birds", lambda *_args: []
+    )
+    empty_results = client.post(
+        "/migration-estimates",
+        data={
+            "latitude": "40",
+            "longitude": "-75",
+            "submit": "Show seasonal estimates",
+        },
+    )
+    assert empty_results.status_code == 200
+
+    def fail_estimation(_latitude, _longitude, _week):
+        raise BirdGeoEstimationError("Seasonal estimates are unavailable.")
+
+    monkeypatch.setattr(
+        birdbuddy_app, "_estimate_seasonal_birds", fail_estimation
+    )
+    failed_results = client.post(
+        "/migration-estimates",
+        data={
+            "latitude": "41",
+            "longitude": "-74",
+            "submit": "Show seasonal estimates",
+        },
+    )
+    assert failed_results.status_code == 503
+    with app.app_context():
+        assert db.session.scalar(
+            db.select(db.func.count(AppNotification.id))
+        ) == 1
 
 
 def test_seasonal_estimates_distinguish_empty_results_and_model_failure(

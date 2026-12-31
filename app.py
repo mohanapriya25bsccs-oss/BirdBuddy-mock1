@@ -146,6 +146,29 @@ class BirdFavorite(db.Model):
     )
 
 
+class AppNotification(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    kind = db.Column(db.String(24), nullable=False, index=True)
+    title = db.Column(db.String(120), nullable=False)
+    body = db.Column(Text, nullable=False)
+    dedupe_key = db.Column(db.String(100), nullable=False)
+    is_read = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+        index=True,
+    )
+    __table_args__ = (
+        db.UniqueConstraint(
+            "user_id",
+            "dedupe_key",
+            name="uq_app_notification_user_dedupe",
+        ),
+    )
+
+
 class LoginForm(FlaskForm):
     email = StringField(
         "Email address",
@@ -641,6 +664,59 @@ def _estimate_seasonal_birds(latitude, longitude, week):
 
 def _bird_species_key(species_name):
     return " ".join(species_name.split()).casefold()
+
+
+def _create_notification(user_id, kind, title, body, dedupe_key):
+    existing_id = db.session.scalar(
+        select(AppNotification.id).where(
+            AppNotification.user_id == user_id,
+            AppNotification.dedupe_key == dedupe_key,
+        )
+    )
+    if existing_id is not None:
+        return False
+
+    db.session.add(
+        AppNotification(
+            user_id=user_id,
+            kind=kind,
+            title=title,
+            body=body,
+            dedupe_key=dedupe_key,
+        )
+    )
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        existing_id = db.session.scalar(
+            select(AppNotification.id).where(
+                AppNotification.user_id == user_id,
+                AppNotification.dedupe_key == dedupe_key,
+            )
+        )
+        if existing_id is None:
+            raise
+        return False
+    return True
+
+
+def _migration_notification_dedupe_key(week, latitude, longitude):
+    latitude_bucket = round(latitude, 3)
+    longitude_bucket = round(longitude, 3)
+    if latitude_bucket == 0:
+        latitude_bucket = 0.0
+    if longitude_bucket == 0:
+        longitude_bucket = 0.0
+    location_week = (
+        f"{week}:{latitude_bucket:.3f}:{longitude_bucket:.3f}"
+    ).encode("ascii")
+    digest = hmac.new(
+        str(current_app.config["SECRET_KEY"]).encode("utf-8"),
+        location_week,
+        "sha256",
+    ).hexdigest()
+    return f"migration:{week}:{digest}"
 
 
 def _audio_result_for_sighting(sighting, favorite_keys):
@@ -1378,6 +1454,12 @@ def create_app(test_config=None):
                 )
             ).all()
         )
+        unread_notification_count = db.session.scalar(
+            select(func.count(AppNotification.id)).where(
+                AppNotification.user_id == current_user.id,
+                AppNotification.is_read.is_(False),
+            )
+        ) or 0
         audio_results = {
             sighting.id: _audio_result_for_sighting(sighting, favorite_keys)
             for sighting in recent_sightings
@@ -1391,6 +1473,7 @@ def create_app(test_config=None):
             recent_sightings=recent_sightings,
             audio_results=audio_results,
             latest_photo_sighting=latest_photo_sighting,
+            unread_notification_count=unread_notification_count,
             low_confidence_threshold=LOW_CONFIDENCE_THRESHOLD,
             max_audio_recording_seconds=MAX_AUDIO_RECORDING_SECONDS,
             max_audio_size=MAX_AUDIO_SIZE,
@@ -1400,6 +1483,32 @@ def create_app(test_config=None):
     @login_required
     def dashboard():
         return render_dashboard(SightingForm())
+
+    @app.get("/notifications")
+    @login_required
+    def notifications():
+        user_notifications = db.session.scalars(
+            select(AppNotification)
+            .where(AppNotification.user_id == current_user.id)
+            .order_by(AppNotification.created_at.desc(), AppNotification.id.desc())
+        ).all()
+        return render_template("notifications.html", notifications=user_notifications)
+
+    @app.post("/notifications/<int:notification_id>/read")
+    @login_required
+    def mark_notification_read(notification_id):
+        notification = db.session.scalar(
+            select(AppNotification).where(
+                AppNotification.id == notification_id,
+                AppNotification.user_id == current_user.id,
+            )
+        )
+        if notification is None:
+            abort(404)
+        if not notification.is_read:
+            notification.is_read = True
+            db.session.commit()
+        return redirect(url_for("notifications"))
 
     def render_profile(form, status=200):
         user_sightings = Sighting.user_id == current_user.id
@@ -1536,6 +1645,27 @@ def create_app(test_config=None):
         except BirdGeoEstimationError as error:
             current_app.logger.exception("BirdNET Geo seasonal estimates failed.")
             return render_migration(form, estimation_error=str(error), status=503)
+
+        if estimates:
+            species_names = [estimate["common_name"] for estimate in estimates[:3]]
+            species_summary = ", ".join(species_names)
+            if len(estimates) > len(species_names):
+                species_summary += f", and {len(estimates) - len(species_names)} more"
+            body = (
+                f"BirdNET returned seasonal estimates for {species_summary}. "
+                "These are estimates, not confirmed migration."
+            )
+            _create_notification(
+                current_user.id,
+                "migration",
+                "Seasonal bird estimates",
+                body,
+                _migration_notification_dedupe_key(
+                    estimate_week,
+                    form.latitude.data,
+                    form.longitude.data,
+                ),
+            )
 
         return render_migration(form, estimates=estimates)
 
@@ -1987,36 +2117,66 @@ def create_app(test_config=None):
                 )
             )
             notes = (form.notes.data or "").strip()
-            db.session.add(
-                Sighting(
-                    user_id=current_user.id,
-                    species=species,
-                    notes=notes,
-                    latitude=form.latitude.data,
-                    longitude=form.longitude.data,
-                    observed_at=datetime.combine(
-                        form.observed_on.data,
-                        time.min,
-                        tzinfo=timezone.utc,
-                    ),
-                    photo_filename=photo_filename,
-                    audio_filename=audio_filename,
-                    identification_label=identified_species,
-                    audio_detections=(
-                        json.dumps(audio_detections)
-                        if audio_detections is not None
-                        else None
-                    ),
-                    confidence_score=confidence_score,
-                    scientific_name=(
-                        wikipedia_details["scientific_name"] if wikipedia_details else None
-                    ),
-                    wikipedia_description=wikipedia_details["description"] if wikipedia_details else None,
-                    wikipedia_url=wikipedia_details["wikipedia_url"] if wikipedia_details else None,
-                    wikidata_url=wikipedia_details["wikidata_url"] if wikipedia_details else None,
-                )
+            sighting = Sighting(
+                user_id=current_user.id,
+                species=species,
+                notes=notes,
+                latitude=form.latitude.data,
+                longitude=form.longitude.data,
+                observed_at=datetime.combine(
+                    form.observed_on.data,
+                    time.min,
+                    tzinfo=timezone.utc,
+                ),
+                photo_filename=photo_filename,
+                audio_filename=audio_filename,
+                identification_label=identified_species,
+                audio_detections=(
+                    json.dumps(audio_detections)
+                    if audio_detections is not None
+                    else None
+                ),
+                confidence_score=confidence_score,
+                scientific_name=(
+                    wikipedia_details["scientific_name"] if wikipedia_details else None
+                ),
+                wikipedia_description=wikipedia_details["description"] if wikipedia_details else None,
+                wikipedia_url=wikipedia_details["wikipedia_url"] if wikipedia_details else None,
+                wikidata_url=wikipedia_details["wikidata_url"] if wikipedia_details else None,
             )
+            db.session.add(sighting)
             try:
+                db.session.flush()
+                if identified_species and audio_detections:
+                    notification_body = (
+                        f"Your photo was identified as {identified_species}; "
+                        f"BirdNET detected {len(audio_detections)} bird species in your recording."
+                    )
+                elif identified_species:
+                    notification_body = (
+                        f"Your photo was identified as {identified_species} and saved to your journal."
+                    )
+                elif audio_detections:
+                    notification_body = (
+                        f"BirdNET detected {len(audio_detections)} bird species in your recording."
+                    )
+                elif audio_filename and audio_detections == []:
+                    notification_body = (
+                        "Your recording was analyzed, but BirdNET found no bird detections."
+                    )
+                elif species:
+                    notification_body = f"{species} sighting saved to your journal."
+                else:
+                    notification_body = "An unidentified sighting was saved to your journal."
+                db.session.add(
+                    AppNotification(
+                        user_id=current_user.id,
+                        kind="birdwatching",
+                        title="New sighting saved",
+                        body=notification_body,
+                        dedupe_key=f"birdwatching:sighting:{sighting.id}",
+                    )
+                )
                 db.session.commit()
             except SQLAlchemyError:
                 db.session.rollback()

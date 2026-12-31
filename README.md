@@ -45,7 +45,8 @@ secret key outside source control.
 If upgrading a database created by an earlier version, run
 `flask --app app init-db` once before starting the server; it adds the name
 and password-reset nonce columns, the sighting photo and identification-result
-columns, and uses each existing email's local part as a starting display name.
+columns, the notifications table, and uses each existing email's local part as
+a starting display name.
 
 The public homepage is available at <http://127.0.0.1:5000/>.
 
@@ -150,6 +151,17 @@ location can be requested only after selecting **Use my location**. Coordinates
 are used for that estimate and are not saved by the migration page or sent to a
 third-party inference service. On first use, BirdNET downloads and caches its
 Geo model and the corresponding taxonomy on the application server.
+
+## Notifications
+
+The authenticated Notifications page shows an update when a sighting is saved
+and when a seasonal estimate request returns one or more BirdNET results. Empty
+or failed estimate requests do not create migration updates. Estimate
+notifications are deduplicated per user, BirdNET week, and approximate location;
+their deduplication key does not expose the coordinates. Each saved sighting
+creates one birdwatching update. Users can mark their own updates as read, and
+the dashboard shows their unread count. These updates are generated when the
+user saves a sighting or requests estimates; there is no scheduled alerting.
 
 ## Nearby places
 
