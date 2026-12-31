@@ -1649,13 +1649,27 @@ def create_app(test_config=None):
             search_query=search_query,
         )
 
+    @app.get("/favorites")
+    @login_required
+    def favorite_birds():
+        favorites = db.session.scalars(
+            select(BirdFavorite)
+            .where(BirdFavorite.user_id == current_user.id)
+            .order_by(func.lower(BirdFavorite.common_name), BirdFavorite.species_key)
+        ).all()
+        return render_template("favorites.html", favorites=favorites)
+
     @app.post("/birds/<path:species_name>/favorite")
     @login_required
     def toggle_bird_favorite(species_name):
         species_key = _bird_species_key(species_name.strip())
         if not species_key or len(species_name.strip()) > 100:
             abort(404)
-        common_name = db.session.scalar(
+        action = request.form.get("action")
+        if action not in {"add", "remove"}:
+            abort(400)
+        favorite = db.session.get(BirdFavorite, (current_user.id, species_key))
+        common_name = favorite.common_name if favorite is not None else db.session.scalar(
             select(func.min(func.trim(Sighting.species))).where(
                 Sighting.user_id == current_user.id,
                 func.lower(func.trim(Sighting.species)) == species_key,
@@ -1664,10 +1678,6 @@ def create_app(test_config=None):
         if common_name is None:
             abort(404)
 
-        action = request.form.get("action")
-        if action not in {"add", "remove"}:
-            abort(400)
-        favorite = db.session.get(BirdFavorite, (current_user.id, species_key))
         if action == "add" and favorite is None:
             db.session.add(
                 BirdFavorite(
@@ -1690,6 +1700,8 @@ def create_app(test_config=None):
             return redirect(url_for("dashboard"))
         if return_to == "history":
             return redirect(url_for("identification_history"))
+        if return_to == "favorites":
+            return redirect(url_for("favorite_birds"))
         return redirect(url_for("bird_library"))
 
     @app.get("/birds/<path:species_name>")

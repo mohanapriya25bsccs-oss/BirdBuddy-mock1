@@ -116,6 +116,14 @@ to the CC BY-SA 4.0 license. Failed lookups are reported, and search results
 indicate when they may be incomplete rather than replacing missing details with
 generated text. Users can privately star birds in their own library; matching
 BirdNET detections are marked as favorites without hiding other detections.
+The Favorites page lists and removes each user's saved species.
+
+## Favorites
+
+Add a favorite from a bird card in the Life List, then view or remove saved
+species from the authenticated Favorites page. Favorite records are scoped to
+the signed-in account; another user cannot view or remove them. A favorite can
+still be removed from this page if its original sighting has since been deleted.
 
 ## Seasonal migration estimates
 

@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+
+{% block title %}Your favorites | BirdBuddy{% endblock %}
+
+{% block content %}
+<main class="dashboard dashboard-page favorites-page">
+  <header class="dashboard-header">
+    {% include "_brand.html" %}
+    <div class="dashboard-header-actions">
+      <a class="dashboard-home-link" href="{{ url_for('dashboard') }}">Your space</a>
+      <a class="dashboard-home-link" href="{{ url_for('bird_library') }}">Life list</a>
+      <form method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="signout-button" type="submit">Sign out</button>
+      </form>
+    </div>
+  </header>
+
+  <section class="dashboard-welcome">
+    <p class="dashboard-kicker">YOUR PERSONAL COLLECTION</p>
+    <h1>Favorite<br><span>birds.</span></h1>
+    <p>Your private list of birds to keep close. Only you can see and manage these favorites.</p>
+  </section>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="notice notice-{{ category }}" role="status">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  {% if favorites %}
+    <section class="favorites-heading" aria-label="Favorite bird count">
+      <h2>Saved favorites</h2>
+      <span class="activity-count">{{ favorites|length }}</span>
+    </section>
+    <section class="favorites-grid" aria-label="Your private favorite birds">
+      {% for favorite in favorites %}
+        <article class="favorite-bird-card">
+          <div class="favorite-bird-copy">
+            <span class="bird-library-mark" aria-hidden="true"></span>
+            <h3>{{ favorite.common_name }}</h3>
+          </div>
+          <form method="post" action="{{ url_for('toggle_bird_favorite', species_name=favorite.species_key) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="action" value="remove">
+            <input type="hidden" name="return_to" value="favorites">
+            <button class="favorite-toggle" type="submit" aria-label="Remove {{ favorite.common_name }} from favorites">
+              Remove
+            </button>
+          </form>
+        </article>
+      {% endfor %}
+    </section>
+    <p class="favorites-add-hint">
+      Add or change favorites from your
+      <a href="{{ url_for('bird_library') }}">Life List</a>.
+    </p>
+  {% else %}
+    <section class="dashboard-panel bird-library-empty favorites-empty">
+      <h2>No favorites yet.</h2>
+      <p>Choose a bird in your Life List and select “Add favorite” to save it to your private collection.</p>
+      <a class="submit-button" href="{{ url_for('bird_library') }}">Browse your life list</a>
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

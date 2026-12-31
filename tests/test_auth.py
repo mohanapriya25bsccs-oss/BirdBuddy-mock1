@@ -1951,3 +1951,87 @@ def test_seasonal_estimates_require_valid_coordinates(client, monkeypatch):
     assert b"Latitude must be between -90 and 90." in invalid_location.data
     assert partial_location.status_code == 400
     assert b"Enter both latitude and longitude" in partial_location.data
+
+
+def test_favorites_page_is_private_and_supports_add_and_remove(client, app):
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.flush()
+        old_sighting = Sighting(user_id=1, species="American Robin")
+        db.session.add_all(
+            [
+                old_sighting,
+                Sighting(user_id=1, species="Northern Cardinal"),
+                BirdFavorite(
+                    user_id=1,
+                    species_key="american robin",
+                    common_name="American Robin",
+                ),
+                BirdFavorite(
+                    user_id=other_user.id,
+                    species_key="blue jay",
+                    common_name="Blue jay",
+                ),
+            ]
+        )
+        db.session.flush()
+        db.session.delete(old_sighting)
+        db.session.commit()
+
+    assert client.get("/favorites").status_code == 302
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    owner_favorites = client.get("/favorites")
+
+    assert owner_favorites.status_code == 200
+    assert b"American Robin" in owner_favorites.data
+    assert b"Blue jay" not in owner_favorites.data
+    assert b"Only you can see and manage these favorites." in owner_favorites.data
+
+    removed = client.post(
+        "/birds/american%20robin/favorite",
+        data={"action": "remove", "return_to": "favorites"},
+    )
+
+    assert removed.status_code == 302
+    assert removed.headers["Location"].endswith("/favorites")
+    removed_favorites = client.get("/favorites")
+    assert b'class="favorite-bird-card"' not in removed_favorites.data
+    with app.app_context():
+        assert db.session.get(BirdFavorite, (1, "american robin")) is None
+
+    added = client.post(
+        "/birds/northern%20cardinal/favorite",
+        data={"action": "add", "return_to": "favorites"},
+    )
+
+    assert added.status_code == 302
+    assert b"Northern Cardinal" in client.get("/favorites").data
+    assert client.post(
+        "/birds/blue%20jay/favorite",
+        data={"action": "remove", "return_to": "favorites"},
+    ).status_code == 404
+
+    other_client = app.test_client()
+    other_client.post(
+        "/login",
+        data={"email": "other@example.com", "password": "another-strong-password"},
+    )
+    other_favorites = other_client.get("/favorites")
+
+    assert b"Blue jay" in other_favorites.data
+    assert b"Northern Cardinal" not in other_favorites.data
+    with app.app_context():
+        assert db.session.scalar(
+            db.select(BirdFavorite).where(
+                BirdFavorite.user_id == 2,
+                BirdFavorite.species_key == "blue jay",
+            )
+        ) is not None
