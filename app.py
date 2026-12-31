@@ -1,3 +1,4 @@
+import csv
 import hmac
 import json
 import math
@@ -75,7 +76,10 @@ AUDIO_MIME_TYPES = {
 BIRD_MODEL_ID = "dennisjooo/Birds-Classifier-EfficientNetB2"
 BIRD_MODEL_REVISION = "4748f6dd9363f45dd2b3ddeb3d5714f54932f7e9"
 LOW_CONFIDENCE_THRESHOLD = 0.6
+BIRDNET_GEO_MIN_SCORE = 0.1
+MAX_SEASONAL_ESTIMATES = 10
 _BIRDNET_AUDIO_EXECUTOR = ThreadPoolExecutor(max_workers=1)
+_BIRDNET_GEO_EXECUTOR = ThreadPoolExecutor(max_workers=1)
 
 
 class User(UserMixin, db.Model):
@@ -263,6 +267,37 @@ class SightingForm(FlaskForm):
         return valid
 
 
+class MigrationForm(FlaskForm):
+    latitude = FloatField(
+        "Latitude",
+        validators=[
+            Optional(),
+            NumberRange(min=-90, max=90, message="Latitude must be between -90 and 90."),
+        ],
+    )
+    longitude = FloatField(
+        "Longitude",
+        validators=[
+            Optional(),
+            NumberRange(min=-180, max=180, message="Longitude must be between -180 and 180."),
+        ],
+    )
+    submit = SubmitField("Show seasonal estimates")
+
+    def validate(self, extra_validators=None):
+        valid = super().validate(extra_validators)
+        if (self.latitude.data is None) != (self.longitude.data is None):
+            message = "Enter both latitude and longitude, or leave both blank."
+            self.latitude.errors.append(message)
+            self.longitude.errors.append(message)
+            valid = False
+        for field in (self.latitude, self.longitude):
+            if field.data is not None and not math.isfinite(field.data):
+                field.errors.append("Enter a finite coordinate value.")
+                valid = False
+        return valid
+
+
 class InvalidPhotoError(ValueError):
     pass
 
@@ -272,6 +307,10 @@ class InvalidAudioError(ValueError):
 
 
 class BirdAudioIdentificationError(RuntimeError):
+    pass
+
+
+class BirdGeoEstimationError(RuntimeError):
     pass
 
 
@@ -443,6 +482,131 @@ def _identify_bird_audio(audio_path):
     except RuntimeError as error:
         raise BirdAudioIdentificationError(
             "BirdNET could not analyze this recording. Please try again later."
+        ) from error
+
+
+@lru_cache(maxsize=1)
+def _load_bird_geo_model():
+    try:
+        import birdnet
+
+        return birdnet.load("geo", "4.0", "onnx")
+    except (ImportError, OSError, RuntimeError, ValueError) as error:
+        raise BirdGeoEstimationError(
+            "BirdNET's seasonal model could not be loaded. Please try again later."
+        ) from error
+
+
+@lru_cache(maxsize=1)
+def _load_birdnet_bird_taxonomy():
+    try:
+        from birdnet.utils.taxonomy_v4 import ensure_taxonomy_v4_available
+
+        taxonomy_path = ensure_taxonomy_v4_available()
+        with taxonomy_path.open("r", encoding="utf-8-sig", newline="") as taxonomy_file:
+            reader = csv.DictReader(taxonomy_file)
+            if not reader.fieldnames or not {"scientific_name", "taxon_group"}.issubset(
+                reader.fieldnames
+            ):
+                raise BirdGeoEstimationError(
+                    "BirdNET's species taxonomy is missing required fields."
+                )
+            bird_names = {
+                row["scientific_name"].strip().casefold()
+                for row in reader
+                if row.get("taxon_group") == "Aves"
+                and isinstance(row.get("scientific_name"), str)
+                and row["scientific_name"].strip()
+            }
+    except BirdGeoEstimationError:
+        raise
+    except (ImportError, OSError, RuntimeError, UnicodeError, csv.Error, KeyError) as error:
+        raise BirdGeoEstimationError(
+            "BirdNET's bird taxonomy could not be loaded. Please try again later."
+        ) from error
+    if not bird_names:
+        raise BirdGeoEstimationError(
+            "BirdNET's bird taxonomy did not contain any bird species."
+        )
+    return frozenset(bird_names)
+
+
+def _birdnet_week_for_date(observed_date):
+    return (observed_date.month - 1) * 4 + min(4, ((observed_date.day - 1) // 7) + 1)
+
+
+def _run_birdnet_geo_prediction(latitude, longitude, week):
+    try:
+        model = _load_bird_geo_model()
+        prediction = model.predict(
+            latitude,
+            longitude,
+            week=week,
+            min_confidence=BIRDNET_GEO_MIN_SCORE,
+        )
+        records = prediction.to_dataframe(sort_by="confidences").to_dict(orient="records")
+        bird_names = _load_birdnet_bird_taxonomy()
+    except BirdGeoEstimationError:
+        raise
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError, csv.Error) as error:
+        raise BirdGeoEstimationError(
+            "BirdNET could not calculate seasonal estimates for this location."
+        ) from error
+
+    if not isinstance(records, list):
+        raise BirdGeoEstimationError("BirdNET returned invalid seasonal estimate data.")
+
+    estimates_by_species = {}
+    for record in records:
+        if not isinstance(record, dict):
+            raise BirdGeoEstimationError("BirdNET returned invalid seasonal estimate data.")
+        label = record.get("species_name")
+        if not isinstance(label, str):
+            raise BirdGeoEstimationError("BirdNET returned an invalid species label.")
+        scientific_name, separator, common_name = label.partition("_")
+        if not separator or not scientific_name.strip() or not common_name.strip():
+            raise BirdGeoEstimationError("BirdNET returned an invalid species label.")
+        try:
+            score = float(record["confidence"])
+        except (KeyError, OverflowError, TypeError, ValueError) as error:
+            raise BirdGeoEstimationError(
+                "BirdNET returned incomplete seasonal estimate data."
+            ) from error
+        if not math.isfinite(score) or not 0 <= score <= 1:
+            raise BirdGeoEstimationError("BirdNET returned an invalid seasonal score.")
+
+        scientific_name = scientific_name.strip()
+        if scientific_name.casefold() not in bird_names:
+            continue
+        species_key = _bird_species_key(scientific_name)
+        current = estimates_by_species.get(species_key)
+        if current is None or score > current["score"]:
+            estimates_by_species[species_key] = {
+                "common_name": common_name.strip(),
+                "scientific_name": scientific_name,
+                "score": score,
+            }
+
+    return sorted(
+        estimates_by_species.values(),
+        key=lambda estimate: estimate["score"],
+        reverse=True,
+    )[:MAX_SEASONAL_ESTIMATES]
+
+
+def _estimate_seasonal_birds(latitude, longitude, week):
+    try:
+        return _BIRDNET_GEO_EXECUTOR.submit(
+            _run_birdnet_geo_prediction,
+            latitude,
+            longitude,
+            week,
+        ).result()
+    except BirdGeoEstimationError:
+        raise
+    except RuntimeError as error:
+        raise BirdGeoEstimationError(
+            "BirdNET could not calculate seasonal estimates. Please try again later."
         ) from error
 
 
@@ -1092,6 +1256,60 @@ def create_app(test_config=None):
     @login_required
     def dashboard():
         return render_dashboard(SightingForm())
+
+    def render_migration(form, estimates=None, estimation_error=None, status=200):
+        if request.method == "GET" and form.latitude.data is None and form.longitude.data is None:
+            latest_location = db.session.execute(
+                select(Sighting.latitude, Sighting.longitude)
+                .where(
+                    Sighting.user_id == current_user.id,
+                    Sighting.latitude.is_not(None),
+                    Sighting.longitude.is_not(None),
+                )
+                .order_by(Sighting.observed_at.desc(), Sighting.id.desc())
+                .limit(1)
+            ).first()
+            if latest_location is not None:
+                form.latitude.data, form.longitude.data = latest_location
+        today = date.today()
+        return (
+            render_template(
+                "migration_estimates.html",
+                form=form,
+                estimates=estimates,
+                estimation_error=estimation_error,
+                birdnet_week=_birdnet_week_for_date(today),
+                estimate_date=today,
+            ),
+            status,
+        )
+
+    @app.route("/migration-estimates", methods=["GET", "POST"])
+    @login_required
+    def migration_estimates():
+        form = MigrationForm()
+        if request.method == "GET":
+            return render_migration(form)
+        if not form.validate_on_submit():
+            return render_migration(form, status=400)
+        if form.latitude.data is None or form.longitude.data is None:
+            message = "Enter coordinates or choose Use my location before requesting estimates."
+            form.latitude.errors.append(message)
+            form.longitude.errors.append(message)
+            return render_migration(form, status=400)
+
+        estimate_week = _birdnet_week_for_date(date.today())
+        try:
+            estimates = _estimate_seasonal_birds(
+                form.latitude.data,
+                form.longitude.data,
+                estimate_week,
+            )
+        except BirdGeoEstimationError as error:
+            current_app.logger.exception("BirdNET Geo seasonal estimates failed.")
+            return render_migration(form, estimation_error=str(error), status=503)
+
+        return render_migration(form, estimates=estimates)
 
     @app.get("/identification-history")
     @login_required

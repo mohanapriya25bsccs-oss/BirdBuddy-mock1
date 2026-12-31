@@ -117,6 +117,23 @@ indicate when they may be incomplete rather than replacing missing details with
 generated text. Users can privately star birds in their own library; matching
 BirdNET detections are marked as favorites without hiding other detections.
 
+## Seasonal migration estimates
+
+The authenticated Seasonal estimates page uses BirdNET Geo 4.0 to estimate which
+species may be encountered at a location during the current BirdNET week. It
+filters the model output to bird species using BirdNET's local taxonomy. Results
+are seasonal-presence estimates, not confirmation that a species is present or
+migrating; resident birds may appear. BirdNET scores are not probabilities.
+Successful empty results and model or taxonomy failures are shown distinctly;
+the app does not substitute sample species.
+
+The most recent geotagged sighting belonging to the signed-in user is prefilled
+as a convenience. Otherwise, coordinates can be entered manually or browser
+location can be requested only after selecting **Use my location**. Coordinates
+are used for that estimate and are not saved by the migration page or sent to a
+third-party inference service. On first use, BirdNET downloads and caches its
+Geo model and the corresponding taxonomy on the application server.
+
 ## Configuration
 
 Copy `.env.example` as a reference and set the variables in your environment:

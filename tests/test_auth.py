@@ -16,6 +16,7 @@ import app as birdbuddy_app
 from app import (
     BirdAudioIdentificationError,
     BirdFavorite,
+    BirdGeoEstimationError,
     BirdIdentificationError,
     BirdProfile,
     MAX_AUDIO_SIZE,
@@ -1526,3 +1527,216 @@ def test_successful_login_sets_secure_session_and_allows_logout(client):
     assert signed_out.status_code == 200
     assert b"You have been signed out." in signed_out.data
     assert client.get("/dashboard").status_code == 302
+
+
+def test_birdnet_week_uses_four_blocks_per_month():
+    assert birdbuddy_app._birdnet_week_for_date(datetime(2026, 1, 1).date()) == 1
+    assert birdbuddy_app._birdnet_week_for_date(datetime(2026, 1, 8).date()) == 2
+    assert birdbuddy_app._birdnet_week_for_date(datetime(2026, 5, 15).date()) == 19
+    assert birdbuddy_app._birdnet_week_for_date(datetime(2026, 12, 31).date()) == 48
+
+
+def test_birdnet_geo_filters_nonbirds_and_sorts_model_scores(monkeypatch):
+    class PredictionFrame:
+        def to_dict(self, orient):
+            assert orient == "records"
+            return [
+                {
+                    "species_name": "Turdus migratorius_American Robin",
+                    "confidence": 0.42,
+                },
+                {
+                    "species_name": "Vulpes vulpes_Red Fox",
+                    "confidence": 0.97,
+                },
+                {
+                    "species_name": "Cardinalis cardinalis_Northern Cardinal",
+                    "confidence": 0.73,
+                },
+            ]
+
+    class Prediction:
+        def to_dataframe(self, sort_by):
+            assert sort_by == "confidences"
+            return PredictionFrame()
+
+    class Model:
+        def predict(self, latitude, longitude, week, min_confidence):
+            assert (latitude, longitude, week) == (37.5, -122.2, 19)
+            assert min_confidence == birdbuddy_app.BIRDNET_GEO_MIN_SCORE
+            return Prediction()
+
+    monkeypatch.setattr(birdbuddy_app, "_load_bird_geo_model", lambda: Model())
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_load_birdnet_bird_taxonomy",
+        lambda: {"turdus migratorius", "cardinalis cardinalis"},
+    )
+
+    estimates = birdbuddy_app._run_birdnet_geo_prediction(37.5, -122.2, 19)
+
+    assert [estimate["common_name"] for estimate in estimates] == [
+        "Northern Cardinal",
+        "American Robin",
+    ]
+    assert [estimate["score"] for estimate in estimates] == [0.73, 0.42]
+
+
+def test_birdnet_taxonomy_loader_keeps_only_aves(monkeypatch, tmp_path):
+    import birdnet.utils.taxonomy_v4 as taxonomy_v4
+
+    taxonomy_path = tmp_path / "taxonomy.csv"
+    taxonomy_path.write_text(
+        "scientific_name,taxon_group\n"
+        "Turdus migratorius,Aves\n"
+        "Vulpes vulpes,Mammalia\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        taxonomy_v4,
+        "ensure_taxonomy_v4_available",
+        lambda: taxonomy_path,
+    )
+    birdbuddy_app._load_birdnet_bird_taxonomy.cache_clear()
+
+    try:
+        assert birdbuddy_app._load_birdnet_bird_taxonomy() == frozenset(
+            {"turdus migratorius"}
+        )
+    finally:
+        birdbuddy_app._load_birdnet_bird_taxonomy.cache_clear()
+
+
+def test_seasonal_estimates_prefill_only_the_users_latest_location(
+    monkeypatch, client, app
+):
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.flush()
+        db.session.add_all(
+            [
+                Sighting(
+                    user_id=1,
+                    species="Robin",
+                    latitude=37.7749,
+                    longitude=-122.4194,
+                    observed_at=datetime(2026, 5, 1, tzinfo=timezone.utc),
+                ),
+                Sighting(
+                    user_id=other_user.id,
+                    species="Blue jay",
+                    latitude=45.0,
+                    longitude=-73.0,
+                ),
+            ]
+        )
+        db.session.commit()
+
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    page = client.get("/migration-estimates")
+
+    assert page.status_code == 200
+    assert b'value="37.7749"' in page.data
+    assert b'value="-122.4194"' in page.data
+    assert b'45.0' not in page.data
+    assert b'-73.0' not in page.data
+
+    captured = {}
+
+    def estimate(latitude, longitude, week):
+        captured.update(latitude=latitude, longitude=longitude, week=week)
+        return [
+            {
+                "common_name": "American Robin",
+                "scientific_name": "Turdus migratorius",
+                "score": 0.82,
+            }
+        ]
+
+    monkeypatch.setattr(birdbuddy_app, "_birdnet_week_for_date", lambda _today: 19)
+    monkeypatch.setattr(birdbuddy_app, "_estimate_seasonal_birds", estimate)
+    results = client.post(
+        "/migration-estimates",
+        data={"latitude": "35.5", "longitude": "-120.25", "submit": "Show seasonal estimates"},
+    )
+
+    assert results.status_code == 200
+    assert captured == {"latitude": 35.5, "longitude": -120.25, "week": 19}
+    assert b"American Robin" in results.data
+    assert b"BirdNET score: 0.820 (not a probability)" in results.data
+    assert b"not proof that a bird is present or migrating" in results.data
+
+
+def test_seasonal_estimates_distinguish_empty_results_and_model_failure(
+    monkeypatch, client
+):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_estimate_seasonal_birds",
+        lambda _latitude, _longitude, _week: [],
+    )
+    empty_results = client.post(
+        "/migration-estimates",
+        data={"latitude": "40", "longitude": "-75", "submit": "Show seasonal estimates"},
+    )
+
+    assert empty_results.status_code == 200
+    assert b"No bird estimates for this location and week." in empty_results.data
+    assert b"ESTIMATES UNAVAILABLE" not in empty_results.data
+
+    def fail_estimation(_latitude, _longitude, _week):
+        raise BirdGeoEstimationError("BirdNET's seasonal model could not be loaded.")
+
+    monkeypatch.setattr(
+        birdbuddy_app, "_estimate_seasonal_birds", fail_estimation
+    )
+    failed_results = client.post(
+        "/migration-estimates",
+        data={"latitude": "40", "longitude": "-75", "submit": "Show seasonal estimates"},
+    )
+
+    assert failed_results.status_code == 503
+    assert b"seasonal model could not be loaded." in failed_results.data
+    assert b"No bird estimates for this location and week." not in failed_results.data
+    assert b"No substitute or sample species are shown." in failed_results.data
+
+
+def test_seasonal_estimates_require_valid_coordinates(client, monkeypatch):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_estimate_seasonal_birds",
+        lambda *_args: pytest.fail("Inference must not run for invalid coordinates."),
+    )
+
+    missing_location = client.post("/migration-estimates", data={})
+    invalid_location = client.post(
+        "/migration-estimates",
+        data={"latitude": "91", "longitude": "-75"},
+    )
+    partial_location = client.post(
+        "/migration-estimates",
+        data={"latitude": "40"},
+    )
+
+    assert missing_location.status_code == 400
+    assert b"Enter coordinates or choose Use my location" in missing_location.data
+    assert invalid_location.status_code == 400
+    assert b"Latitude must be between -90 and 90." in invalid_location.data
+    assert partial_location.status_code == 400
+    assert b"Enter both latitude and longitude" in partial_location.data

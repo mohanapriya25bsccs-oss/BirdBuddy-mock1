@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+
+{% block title %}Seasonal estimates | BirdBuddy{% endblock %}
+
+{% block content %}
+<main class="dashboard dashboard-page">
+  <header class="dashboard-header">
+    {% include "_brand.html" %}
+    <div class="dashboard-header-actions">
+      <a class="dashboard-home-link" href="{{ url_for('dashboard') }}">Dashboard</a>
+      <a class="dashboard-home-link" href="{{ url_for('bird_library') }}">Life list</a>
+      <form method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="signout-button" type="submit">Sign out</button>
+      </form>
+    </div>
+  </header>
+
+  <section class="dashboard-welcome">
+    <p class="dashboard-kicker">BIRDS BY SEASON</p>
+    <h1>Seasonal bird<br><span>estimates.</span></h1>
+    <p>Explore BirdNET's estimates for species expected near a location during the current part of the year.</p>
+  </section>
+
+  <section class="dashboard-panel migration-panel" aria-labelledby="migration-form-title">
+    <p class="panel-eyebrow">LOCATION-BASED ESTIMATE</p>
+    <h2 id="migration-form-title">Choose a location</h2>
+    <p class="migration-intro">
+      BirdNET Geo week {{ birdnet_week }} of 48 · {{ estimate_date.strftime("%B %Y") }}.
+      Your most recently saved sighting location is prefilled when available.
+    </p>
+
+    <form method="post" action="{{ url_for('migration_estimates') }}" novalidate data-location-control>
+      {{ form.hidden_tag() }}
+      <div class="location-heading">
+        <span>Coordinates</span>
+        <button class="photo-picker location-request-button" type="button" data-location-request>
+          Use my location
+        </button>
+      </div>
+      <p class="location-privacy-note">
+        Location is requested only when you choose the button. Coordinates are used for this estimate and are not saved here.
+      </p>
+      <p class="location-status" role="status" aria-live="polite" data-location-status>
+        Enter coordinates manually, or choose “Use my location” to request permission.
+      </p>
+      <div class="location-coordinate-grid">
+        <div class="field">
+          {{ form.latitude.label }}
+          {{ form.latitude(class_="text-input", min="-90", max="90", step="any", placeholder="e.g. 37.7749", aria_describedby="migration-latitude-error") }}
+          {% if form.latitude.errors %}
+            <p class="field-error" id="migration-latitude-error">{{ form.latitude.errors[0] }}</p>
+          {% endif %}
+        </div>
+        <div class="field">
+          {{ form.longitude.label }}
+          {{ form.longitude(class_="text-input", min="-180", max="180", step="any", placeholder="e.g. -122.4194", aria_describedby="migration-longitude-error") }}
+          {% if form.longitude.errors %}
+            <p class="field-error" id="migration-longitude-error">{{ form.longitude.errors[0] }}</p>
+          {% endif %}
+        </div>
+      </div>
+      {{ form.submit(class_="submit-button migration-submit") }}
+    </form>
+  </section>
+
+  {% if estimation_error %}
+    <section class="dashboard-panel migration-results" aria-labelledby="migration-results-title">
+      <p class="panel-eyebrow">ESTIMATES UNAVAILABLE</p>
+      <h2 id="migration-results-title">BirdNET could not complete this estimate</h2>
+      <p class="migration-message" role="alert">{{ estimation_error }}</p>
+      <p class="migration-note">No substitute or sample species are shown.</p>
+    </section>
+  {% elif estimates is not none %}
+    <section class="dashboard-panel migration-results" aria-labelledby="migration-results-title">
+      <p class="panel-eyebrow">BIRDNET GEO 4.0</p>
+      <h2 id="migration-results-title">Seasonal presence estimates</h2>
+      <p class="migration-note">
+        These are model-backed estimates of seasonal occurrence, not proof that a bird is present or migrating.
+        Resident species may appear. BirdNET scores are not probabilities.
+      </p>
+      {% if estimates %}
+        <ol class="migration-estimate-list">
+          {% for estimate in estimates %}
+            <li class="migration-estimate-card">
+              <strong>{{ estimate.common_name }}</strong>
+              <i>{{ estimate.scientific_name }}</i>
+              <span>BirdNET score: {{ "%.3f"|format(estimate.score) }} (not a probability)</span>
+            </li>
+          {% endfor %}
+        </ol>
+      {% else %}
+        <div class="bird-library-empty migration-empty">
+          <h3>No bird estimates for this location and week.</h3>
+          <p>BirdNET returned no bird species above its display threshold. This does not confirm that no birds are present.</p>
+        </div>
+      {% endif %}
+      <p class="migration-source">
+        Estimates are produced locally with BirdNET Geo 4.0 and filtered using its BirdNET taxonomy.
+        <a href="https://birdnet-team.github.io/birdnet/" target="_blank" rel="noopener noreferrer">BirdNET model information</a>.
+      </p>
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

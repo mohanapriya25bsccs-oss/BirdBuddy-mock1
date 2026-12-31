@@ -454,6 +454,22 @@ a { color: inherit; }
 .location-privacy-note, .location-status { margin: 8px 0 0; color: #788575; font-size: 10px; line-height: 1.5; }
 .location-coordinate-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
 .location-coordinate-grid .field { min-width: 0; margin: 0; }
+.migration-panel, .migration-results { margin-top: 18px; }
+.migration-panel h2, .migration-results h2 { margin: 0; color: var(--forest); font-family: "Manrope", sans-serif; font-size: 23px; font-weight: 700; letter-spacing: -.8px; }
+.migration-intro, .migration-note, .migration-message, .migration-source { color: #647064; font-size: 12px; line-height: 1.65; }
+.migration-intro { margin: 9px 0 18px; }
+.migration-panel form > .location-heading { justify-content: flex-start; }
+.migration-submit { max-width: 280px; margin-top: 17px; }
+.migration-results h2 { margin-bottom: 8px; }
+.migration-note { margin: 8px 0 16px; }
+.migration-estimate-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.migration-estimate-card { display: grid; gap: 4px; padding: 13px 15px; border: 1px solid #e8ebe4; border-radius: 12px; background: #fbfcf8; }
+.migration-estimate-card strong { color: var(--forest); font-size: 13px; }
+.migration-estimate-card i { color: #647064; font-size: 11px; }
+.migration-estimate-card span { color: #87927f; font-size: 10px; }
+.migration-empty { padding-bottom: 10px; }
+.migration-source { margin: 18px 0 0; color: #87927f; font-size: 10px; }
+.migration-source a { color: #315f43; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 .sighting-location { margin: 6px 0 0; color: #788575; font-size: 11px; }
 .audio-upload-field { margin: 0 0 17px; }
 .audio-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
