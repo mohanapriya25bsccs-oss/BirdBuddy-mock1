@@ -6,10 +6,12 @@ import time
 os.environ.setdefault("SECRET_KEY", "test-only-secret-key-that-is-not-for-production")
 
 import pytest
+import numpy as np
 from PIL import Image
 from itsdangerous import URLSafeTimedSerializer
 
-from app import MAX_PHOTO_SIZE, Sighting, User, create_app, db
+import app as birdbuddy_app
+from app import BirdIdentificationError, MAX_PHOTO_SIZE, Sighting, User, create_app, db
 from werkzeug.security import check_password_hash, generate_password_hash
 
 
@@ -417,7 +419,8 @@ def _png_photo():
     return image
 
 
-def test_sighting_photo_is_validated_stored_and_private(client, app):
+def test_sighting_photo_is_validated_stored_and_private(monkeypatch, client, app):
+    monkeypatch.setattr(birdbuddy_app, "_identify_bird", lambda _photo: "Northern Cardinal")
     client.post(
         "/login",
         data={"email": "bird@example.com", "password": "a-strong-test-password"},
@@ -445,6 +448,9 @@ def test_sighting_photo_is_validated_stored_and_private(client, app):
     assert image_response.mimetype == "image/png"
     with Image.open(BytesIO(image_response.data)) as image:
         assert image.size == (4, 3)
+    owner_dashboard = client.get("/dashboard")
+    assert b"AI suggestion is Northern Cardinal" in owner_dashboard.data
+    assert b"Your entered species was kept." in owner_dashboard.data
 
     with app.app_context():
         other_user = User(
@@ -464,6 +470,78 @@ def test_sighting_photo_is_validated_stored_and_private(client, app):
     other_dashboard = other_client.get("/dashboard")
     assert b"Welcome back, Other watcher." in other_dashboard.data
     assert other_client.get(f"/sightings/{sighting_id}/photo").status_code == 404
+
+
+def test_sighting_species_comes_from_model_prediction(monkeypatch, client, app):
+    monkeypatch.setattr(birdbuddy_app, "_identify_bird", lambda _photo: "Northern Cardinal")
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    response = client.post(
+        "/sightings",
+        data={"gallery_photo": (_png_photo(), "bird.png")},
+    )
+
+    assert response.status_code == 302
+    with app.app_context():
+        sighting = db.session.scalar(db.select(Sighting))
+        assert sighting is not None
+        assert sighting.species == "Northern Cardinal"
+    dashboard = client.get("/dashboard")
+    assert b"AI suggestion is Northern Cardinal" in dashboard.data
+
+
+def test_sighting_is_saved_unidentified_when_model_fails(monkeypatch, client, app):
+    def fail_identification(_photo):
+        raise BirdIdentificationError("The bird model could not be loaded.")
+
+    monkeypatch.setattr(birdbuddy_app, "_identify_bird", fail_identification)
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    response = client.post(
+        "/sightings",
+        data={"gallery_photo": (_png_photo(), "bird.png")},
+    )
+
+    assert response.status_code == 302
+    with app.app_context():
+        sighting = db.session.scalar(db.select(Sighting))
+        assert sighting is not None
+        assert sighting.species is None
+        assert sighting.photo_filename
+    dashboard = client.get("/dashboard")
+    assert b"couldn&#39;t identify the photo" in dashboard.data
+    assert b"The bird model could not be loaded." in dashboard.data
+    assert b"Unidentified bird" in dashboard.data
+
+
+def test_identification_returns_top_label_from_model_outputs(monkeypatch):
+    class FakeSession:
+        def run(self, _outputs, _inputs):
+            return [np.asarray([[0.1, 0.9]], dtype=np.float32)]
+
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_load_bird_classifier",
+        lambda: (
+            FakeSession(),
+            ("DOVE", "NORTHERN CARDINAL"),
+            "pixel_values",
+            np,
+            np.zeros((1, 1, 3), dtype=np.float32),
+            np.ones((1, 1, 3), dtype=np.float32),
+            260,
+            260,
+            Image.Resampling.NEAREST,
+        ),
+    )
+
+    assert birdbuddy_app._identify_bird(_png_photo().getvalue()) == "Northern Cardinal"
 
 
 def test_sighting_rejects_invalid_photo_contents(client, app):

@@ -1,10 +1,12 @@
 import hmac
+import json
 import os
 import re
 import secrets
 import smtplib
 import ssl
 import uuid
+from functools import lru_cache
 from io import BytesIO
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -47,6 +49,8 @@ PASSWORD_RESET_SALT = "birdbuddy-password-reset"
 MAX_PHOTO_SIZE = 5 * 1024 * 1024
 MAX_PHOTO_PIXELS = 25_000_000
 PHOTO_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
+BIRD_MODEL_ID = "dennisjooo/Birds-Classifier-EfficientNetB2"
+BIRD_MODEL_REVISION = "4748f6dd9363f45dd2b3ddeb3d5714f54932f7e9"
 
 
 class User(UserMixin, db.Model):
@@ -165,6 +169,10 @@ class InvalidPhotoError(ValueError):
     pass
 
 
+class BirdIdentificationError(RuntimeError):
+    pass
+
+
 def _process_sighting_photo(upload):
     raw_image = upload.stream.read(MAX_PHOTO_SIZE + 1)
     if len(raw_image) > MAX_PHOTO_SIZE:
@@ -198,6 +206,106 @@ def _process_sighting_photo(upload):
     if len(processed_image) > MAX_PHOTO_SIZE:
         raise InvalidPhotoError("Photo must be 5 MB or smaller.")
     return processed_image, PHOTO_FORMATS[image_format]
+
+
+@lru_cache(maxsize=1)
+def _load_bird_classifier():
+    try:
+        import httpx
+        import numpy as np
+        import onnxruntime as ort
+        from huggingface_hub import hf_hub_download
+        from huggingface_hub.errors import HfHubHTTPError
+    except ImportError as error:
+        raise BirdIdentificationError(
+            "Bird identification dependencies are missing. Install the project requirements and restart the app."
+        ) from error
+
+    try:
+        model_path = hf_hub_download(
+            repo_id=BIRD_MODEL_ID,
+            filename="onnx/model.onnx",
+            revision=BIRD_MODEL_REVISION,
+        )
+        config_path = hf_hub_download(
+            repo_id=BIRD_MODEL_ID,
+            filename="config.json",
+            revision=BIRD_MODEL_REVISION,
+        )
+        processor_path = hf_hub_download(
+            repo_id=BIRD_MODEL_ID,
+            filename="preprocessor_config.json",
+            revision=BIRD_MODEL_REVISION,
+        )
+        with open(config_path, encoding="utf-8") as config_file:
+            config = json.load(config_file)
+        with open(processor_path, encoding="utf-8") as processor_file:
+            processor = json.load(processor_file)
+
+        labels_by_id = config["id2label"]
+        labels = tuple(labels_by_id[str(index)] for index in range(len(labels_by_id)))
+        if not labels or any(not isinstance(label, str) or not label.strip() for label in labels):
+            raise ValueError("The model has no valid class labels.")
+
+        size = processor["size"]
+        height = int(size["height"])
+        width = int(size["width"])
+        resample = Image.Resampling(int(processor["resample"]))
+        means = np.asarray(processor["image_mean"], dtype=np.float32).reshape((1, 1, 3))
+        standard_deviations = np.asarray(processor["image_std"], dtype=np.float32).reshape((1, 1, 3))
+        if (
+            height < 1
+            or width < 1
+            or not np.isfinite(means).all()
+            or not np.isfinite(standard_deviations).all()
+            or (standard_deviations <= 0).any()
+        ):
+            raise ValueError("The model image processor configuration is invalid.")
+
+        session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+        inputs = session.get_inputs()
+        if not inputs:
+            raise ValueError("The model has no input tensor.")
+        return session, labels, inputs[0].name, np, means, standard_deviations, width, height, resample
+    except (HfHubHTTPError, httpx.HTTPError, OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        raise BirdIdentificationError(
+            "The bird identification model could not be loaded. Check the server's internet connection and try again."
+        ) from error
+
+
+def _identify_bird(image_bytes):
+    session, labels, input_name, np, means, standard_deviations, width, height, resample = (
+        _load_bird_classifier()
+    )
+    try:
+        with Image.open(BytesIO(image_bytes)) as image:
+            image = ImageOps.exif_transpose(image).convert("RGB")
+            image = image.resize((width, height), resample=resample)
+
+        pixels = np.asarray(image, dtype=np.float32) * np.float32(1 / 255)
+        pixels = (pixels - means) / standard_deviations
+        pixels = np.transpose(pixels, (2, 0, 1))[np.newaxis, ...].astype(np.float32)
+        outputs = session.run(None, {input_name: pixels})
+    except (OSError, RuntimeError, ValueError) as error:
+        raise BirdIdentificationError(
+            "The bird model could not analyze this photo. Try another clear bird photo."
+        ) from error
+
+    if not outputs:
+        raise BirdIdentificationError("The bird model did not return a prediction. Try another photo.")
+    scores = np.asarray(outputs[0])
+    if (
+        scores.ndim != 2
+        or scores.shape[0] != 1
+        or scores.shape[1] != len(labels)
+        or not np.isfinite(scores).all()
+    ):
+        raise BirdIdentificationError("The bird model returned an invalid prediction. Try another photo.")
+
+    label = labels[int(np.argmax(scores[0]))].strip()
+    if not label:
+        raise BirdIdentificationError("The bird model returned an invalid prediction. Try another photo.")
+    return label.title()
 
 
 def _password_reset_serializer():
@@ -513,6 +621,8 @@ def create_app(test_config=None):
 
             photo_filename = None
             photo_path = None
+            identified_species = None
+            identification_error = None
             if uploads:
                 gallery_upload = form.gallery_photo.data
                 photo_field = (
@@ -525,6 +635,10 @@ def create_app(test_config=None):
                 except InvalidPhotoError as error:
                     photo_field.errors.append(str(error))
                     return render_dashboard(form), 400
+                try:
+                    identified_species = _identify_bird(photo_bytes)
+                except BirdIdentificationError as error:
+                    identification_error = error
 
                 photo_filename = f"{uuid.uuid4().hex}.{extension}"
                 upload_directory = os.path.join(app.instance_path, "uploads")
@@ -538,8 +652,9 @@ def create_app(test_config=None):
                     flash("The photo could not be saved. Please try again.", "error")
                     return render_dashboard(form), 500
 
-            species = form.species.data.strip() or None
-            notes = form.notes.data.strip()
+            entered_species = (form.species.data or "").strip()
+            species = entered_species or identified_species
+            notes = (form.notes.data or "").strip()
             db.session.add(
                 Sighting(
                     user_id=current_user.id,
@@ -560,7 +675,24 @@ def create_app(test_config=None):
                     except OSError:
                         current_app.logger.exception("Failed to remove an unlinked sighting photo.")
                 raise
-            flash("Your sighting has been saved.", "success")
+            if identification_error:
+                current_app.logger.warning("Bird identification failed: %s", identification_error)
+                flash(
+                    f"Your sighting was saved, but BirdBuddy couldn't identify the photo. {identification_error}",
+                    "error",
+                )
+            elif identified_species and entered_species:
+                flash(
+                    f"BirdBuddy's AI suggestion is {identified_species}. Your entered species was kept.",
+                    "success",
+                )
+            elif identified_species:
+                flash(
+                    f"BirdBuddy's AI suggestion is {identified_species}. Your sighting has been saved.",
+                    "success",
+                )
+            else:
+                flash("Your sighting has been saved.", "success")
             return redirect(url_for("dashboard"))
 
         return render_dashboard(form), 400

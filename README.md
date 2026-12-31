@@ -7,18 +7,18 @@ white palette.
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.10 through 3.14
 - pip
 
 ## Run locally
 
 ```powershell
-py -m venv .venv
+py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-$env:SECRET_KEY = (py -c "import secrets; print(secrets.token_hex(32))")
-flask --app app init-db
-flask --app app run
+python -m pip install -r requirements.txt
+$env:SECRET_KEY = (python -c "import secrets; print(secrets.token_hex(32))")
+python -m flask --app app init-db
+python -m flask --app app run
 ```
 
 Open <http://127.0.0.1:5000/signup> to create an account, or
@@ -62,6 +62,17 @@ New databases get the `sighting` table through `flask --app app init-db`.
 Existing databases should rerun that command to add the photo column. Empty
 dashboards show guidance instead of sample data.
 
+### Bird identification
+
+When a photo is added, BirdBuddy runs the
+[Birds-Classifier-EfficientNetB2](https://huggingface.co/dennisjooo/Birds-Classifier-EfficientNetB2)
+ONNX model locally on the application server. The first photo may take longer
+while the model files are downloaded and cached from Hugging Face; subsequent
+predictions use the local cache. No uploaded photo is sent to a third-party
+inference API. A model prediction fills the species field only when no species
+was entered manually, and the dashboard clearly reports when identification
+cannot run. Predictions are suggestions and can be incorrect.
+
 ## Configuration
 
 Copy `.env.example` as a reference and set the variables in your environment:
@@ -79,7 +90,7 @@ successful login starts with a cleared session.
 ## Tests
 
 ```powershell
-py -m pip install -r requirements.txt
-py -m pip install pytest
-py -m pytest
+python -m pip install -r requirements.txt
+python -m pip install pytest
+python -m pytest
 ```
