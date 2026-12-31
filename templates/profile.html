@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+
+{% block title %}Your profile | BirdBuddy{% endblock %}
+
+{% block content %}
+<main class="dashboard dashboard-page profile-page">
+  <header class="dashboard-header">
+    {% include "_brand.html" %}
+    <div class="dashboard-header-actions">
+      <a class="dashboard-home-link" href="{{ url_for('dashboard') }}">Your space</a>
+      <a class="dashboard-home-link" href="{{ url_for('favorite_birds') }}">Favorites</a>
+      <form method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="signout-button" type="submit">Sign out</button>
+      </form>
+    </div>
+  </header>
+
+  <section class="dashboard-welcome">
+    <p class="dashboard-kicker">YOUR ACCOUNT</p>
+    <h1>Your personal<br><span>profile.</span></h1>
+    <p>View and update your account details, and see your birdwatching totals.</p>
+  </section>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="notice notice-{{ category }}" role="status">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  <section class="profile-summary-grid" aria-label="Your BirdBuddy totals">
+    <article class="profile-stat-card">
+      <p class="stat-label">TOTAL SIGHTINGS</p>
+      <p class="stat-value">{{ total_sightings }}</p>
+      {% if total_sightings == 0 %}
+        <p class="stat-note">No sightings recorded yet.</p>
+      {% else %}
+        <p class="stat-note">Saved in your personal journal.</p>
+      {% endif %}
+    </article>
+    <article class="profile-stat-card">
+      <p class="stat-label">UNIQUE SPECIES</p>
+      <p class="stat-value">{{ unique_species }}</p>
+      {% if unique_species == 0 %}
+        <p class="stat-note">No species names in your journal yet.</p>
+      {% else %}
+        <p class="stat-note">Distinct species names in your sightings.</p>
+      {% endif %}
+    </article>
+    <article class="profile-stat-card">
+      <p class="stat-label">AI IDENTIFICATIONS</p>
+      <p class="stat-value">{{ total_identifications }}</p>
+      <p class="stat-note">Photos: {{ photo_identifications }} · BirdNET audio detections: {{ audio_identifications }}</p>
+    </article>
+  </section>
+  <p class="profile-count-note">
+    Identification total counts successful photo results and individual BirdNET audio species detections. Failed or empty analyses are not counted.
+  </p>
+
+  <section class="dashboard-panel profile-edit-panel" aria-labelledby="profile-edit-title">
+    <p class="panel-eyebrow">ACCOUNT DETAILS</p>
+    <h2 id="profile-edit-title">Edit your profile</h2>
+    <p class="profile-member-since">Member since {{ current_user.created_at.strftime("%b %d, %Y") }}.</p>
+    <form method="post" action="{{ url_for('profile') }}" novalidate>
+      {{ form.hidden_tag() }}
+      <div class="field">
+        {{ form.name.label }}
+        {{ form.name(class_="text-input", autocomplete="name", maxlength="100", aria_describedby="profile-name-error") }}
+        {% if form.name.errors %}
+          <p class="field-error" id="profile-name-error">{{ form.name.errors[0] }}</p>
+        {% endif %}
+      </div>
+      <div class="field">
+        {{ form.email.label }}
+        {{ form.email(class_="text-input", type="email", autocomplete="email", maxlength="254", aria_describedby="profile-email-error") }}
+        {% if form.email.errors %}
+          <p class="field-error" id="profile-email-error">{{ form.email.errors[0] }}</p>
+        {% endif %}
+        <p class="profile-email-hint">This email address is used to sign in.</p>
+      </div>
+      {{ form.submit(class_="submit-button profile-submit") }}
+    </form>
+  </section>
+</main>
+{% endblock %}

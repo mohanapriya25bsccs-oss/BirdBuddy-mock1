@@ -381,6 +381,18 @@ a { color: inherit; }
 .favorites-add-hint { margin: 16px 0 0; color: #788575; font-size: 12px; }
 .favorites-add-hint a { color: #315f43; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
 .favorites-empty { margin-top: 16px; }
+.profile-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 0 0 10px; }
+.profile-stat-card { min-width: 0; min-height: 150px; padding: 21px; border: 1px solid #e8ebe4; border-radius: 16px; background: var(--white); }
+.profile-stat-card .stat-value { margin-top: 18px; }
+.profile-stat-card .stat-note { overflow-wrap: anywhere; line-height: 1.5; }
+.profile-count-note { margin: 0 3px 19px; color: #87927f; font-size: 10px; line-height: 1.6; }
+.profile-edit-panel { max-width: 670px; margin-top: 18px; }
+.profile-edit-panel h2 { margin: 0; color: var(--forest); font-family: "Manrope", sans-serif; font-size: 23px; }
+.profile-member-since { margin: 8px 0 19px; color: #788575; font-size: 12px; }
+.profile-edit-panel form { max-width: 470px; }
+.profile-edit-panel .field { margin-bottom: 16px; }
+.profile-email-hint { margin: 7px 0 0; color: #87927f; font-size: 10px; }
+.profile-submit { max-width: 240px; }
 .bird-library-mark { width: 38px; height: 38px; flex: 0 0 auto; border-radius: 12px; background: #edf2e9; }
 .bird-library-card-copy { display: grid; min-width: 0; gap: 4px; flex: 1; }
 .bird-library-card-copy strong { overflow-wrap: anywhere; color: var(--forest); font-size: 14px; }

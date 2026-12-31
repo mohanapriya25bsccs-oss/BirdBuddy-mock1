@@ -191,6 +191,25 @@ class SignupForm(FlaskForm):
     submit = SubmitField("Create account")
 
 
+class ProfileForm(FlaskForm):
+    name = StringField(
+        "Your name",
+        validators=[
+            DataRequired(message="Enter your name."),
+            Length(max=100, message="Your name must be 100 characters or fewer."),
+        ],
+    )
+    email = StringField(
+        "Email address",
+        validators=[
+            DataRequired(message="Enter your email address."),
+            Length(max=254, message="Enter a valid email address."),
+            Regexp(EMAIL_PATTERN, message="Enter a valid email address."),
+        ],
+    )
+    submit = SubmitField("Save profile")
+
+
 class ForgotPasswordForm(FlaskForm):
     email = StringField(
         "Email address",
@@ -1381,6 +1400,90 @@ def create_app(test_config=None):
     @login_required
     def dashboard():
         return render_dashboard(SightingForm())
+
+    def render_profile(form, status=200):
+        user_sightings = Sighting.user_id == current_user.id
+        total_sightings = db.session.scalar(
+            select(func.count(Sighting.id)).where(user_sightings)
+        ) or 0
+        unique_species = db.session.scalar(
+            select(
+                func.count(
+                    func.distinct(func.lower(func.trim(Sighting.species)))
+                )
+            ).where(
+                user_sightings,
+                Sighting.species.is_not(None),
+                func.trim(Sighting.species) != "",
+            )
+        ) or 0
+        photo_identifications = db.session.scalar(
+            select(func.count(Sighting.id)).where(
+                user_sightings,
+                Sighting.identification_label.is_not(None),
+                Sighting.identification_label != "",
+            )
+        ) or 0
+        audio_sightings = db.session.scalars(
+            select(Sighting).where(
+                user_sightings,
+                Sighting.audio_filename.is_not(None),
+            )
+        ).all()
+        audio_identifications = 0
+        for sighting in audio_sightings:
+            audio_result = _audio_result_for_sighting(sighting, set())
+            if audio_result and audio_result["status"] == "success":
+                audio_identifications += len(audio_result["detections"])
+
+        return (
+            render_template(
+                "profile.html",
+                form=form,
+                total_sightings=total_sightings,
+                unique_species=unique_species,
+                photo_identifications=photo_identifications,
+                audio_identifications=audio_identifications,
+                total_identifications=photo_identifications + audio_identifications,
+            ),
+            status,
+        )
+
+    @app.route("/profile", methods=["GET", "POST"])
+    @login_required
+    def profile():
+        form = ProfileForm(obj=current_user)
+        if form.validate_on_submit():
+            email = form.email.data.strip().lower()
+            existing_user_id = db.session.scalar(
+                select(User.id).where(
+                    func.lower(User.email) == email,
+                    User.id != current_user.id,
+                )
+            )
+            if existing_user_id is not None:
+                form.email.errors.append("An account with that email already exists.")
+            else:
+                current_user.name = form.name.data.strip()
+                current_user.email = email
+                try:
+                    db.session.commit()
+                except IntegrityError:
+                    db.session.rollback()
+                    existing_user_id = db.session.scalar(
+                        select(User.id).where(
+                            func.lower(User.email) == email,
+                            User.id != current_user.id,
+                        )
+                    )
+                    if existing_user_id is None:
+                        raise
+                    form.email.errors.append("An account with that email already exists.")
+                else:
+                    flash("Your profile has been updated.", "success")
+                    return redirect(url_for("profile"))
+
+        return render_profile(form)
 
     def render_migration(form, estimates=None, estimation_error=None, status=200):
         if request.method == "GET" and form.latitude.data is None and form.longitude.data is None:

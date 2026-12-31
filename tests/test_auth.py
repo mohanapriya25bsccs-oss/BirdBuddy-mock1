@@ -2035,3 +2035,132 @@ def test_favorites_page_is_private_and_supports_add_and_remove(client, app):
                 BirdFavorite.species_key == "blue jay",
             )
         ) is not None
+
+
+def test_profile_shows_only_the_users_sighting_species_and_identification_totals(
+    client, app
+):
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.flush()
+        db.session.add_all(
+            [
+                Sighting(
+                    user_id=1,
+                    species="American Robin",
+                    identification_label="American Robin",
+                    audio_filename="robin.wav",
+                    audio_detections=(
+                        '[{"common_name":"American Robin","scientific_name":"Turdus migratorius",'
+                        '"score":0.9},{"common_name":"Song Sparrow",'
+                        '"scientific_name":"Melospiza melodia","score":0.8}]'
+                    ),
+                ),
+                Sighting(
+                    user_id=1,
+                    species=" american robin ",
+                    audio_filename="empty.wav",
+                    audio_detections="[]",
+                ),
+                Sighting(
+                    user_id=1,
+                    species="Northern Cardinal",
+                    identification_label="Northern Cardinal",
+                ),
+                Sighting(
+                    user_id=other_user.id,
+                    species="Blue jay",
+                    identification_label="Blue jay",
+                    audio_filename="other.wav",
+                    audio_detections=(
+                        '[{"common_name":"Blue jay","scientific_name":"Cyanocitta cristata",'
+                        '"score":0.9}]'
+                    ),
+                ),
+            ]
+        )
+        db.session.commit()
+
+    assert client.get("/profile").status_code == 302
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    response = client.get("/profile")
+
+    assert response.status_code == 200
+    assert b'bird@example.com' in response.data
+    assert b"TOTAL SIGHTINGS" in response.data
+    assert b"UNIQUE SPECIES" in response.data
+    assert b"AI IDENTIFICATIONS" in response.data
+    assert b'<p class="stat-value">3</p>' in response.data
+    assert b'<p class="stat-value">2</p>' in response.data
+    assert b'<p class="stat-value">4</p>' in response.data
+    assert b"Photos: 2" in response.data
+    assert b"BirdNET audio detections: 2" in response.data
+    assert b"Blue jay" not in response.data
+    assert b'href="/profile"' in client.get("/dashboard").data
+
+
+def test_profile_updates_name_and_normalized_email_and_rejects_duplicate(
+    client, app
+):
+    with app.app_context():
+        db.session.add(
+            User(
+                name="Another watcher",
+                email="other@example.com",
+                password_hash=generate_password_hash("another-strong-password"),
+            )
+        )
+        db.session.commit()
+
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    initial = client.get("/profile")
+    assert b'value="bird@example.com"' in initial.data
+
+    updated = client.post(
+        "/profile",
+        data={"name": "  New Name  ", "email": "NEW@EXAMPLE.COM"},
+    )
+
+    assert updated.status_code == 302
+    assert updated.headers["Location"].endswith("/profile")
+    with app.app_context():
+        user = db.session.get(User, 1)
+        assert user.name == "New Name"
+        assert user.email == "new@example.com"
+    assert b"New Name" in client.get("/profile").data
+
+    duplicate = client.post(
+        "/profile",
+        data={"name": "Changed Name", "email": "OTHER@EXAMPLE.COM"},
+    )
+
+    assert duplicate.status_code == 200
+    assert b"An account with that email already exists." in duplicate.data
+    with app.app_context():
+        user = db.session.get(User, 1)
+        assert user.name == "New Name"
+        assert user.email == "new@example.com"
+
+    invalid = client.post(
+        "/profile",
+        data={"name": "  ", "email": "not-an-email"},
+    )
+
+    assert invalid.status_code == 200
+    assert b"Enter your name." in invalid.data
+    assert b"Enter a valid email address." in invalid.data
+    with app.app_context():
+        user = db.session.get(User, 1)
+        assert user.name == "New Name"
+        assert user.email == "new@example.com"

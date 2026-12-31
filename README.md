@@ -78,6 +78,15 @@ are not sent to an inference API. Its first use downloads the model files
 (about 345 MB). BirdNET scores are model scores, not probabilities. Successful
 empty results are shown separately from analysis failures.
 
+## Profile
+
+The authenticated Profile page lets users view and update their name and email
+address. Email addresses are normalized and must remain unique. Profile totals
+are calculated from the signed-in user's records: total sightings, distinct
+species names, and successful AI identifications. Identification totals count
+photo model results plus individual BirdNET audio species detections; failed or
+empty analyses are excluded.
+
 ### Bird identification
 
 When a photo is added, BirdBuddy runs the
