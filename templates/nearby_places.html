@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+
+{% block title %}Nearby places | BirdBuddy{% endblock %}
+
+{% block content %}
+<main class="dashboard dashboard-page">
+  <header class="dashboard-header">
+    {% include "_brand.html" %}
+    <div class="dashboard-header-actions">
+      <a class="dashboard-home-link" href="{{ url_for('dashboard') }}">Dashboard</a>
+      <a class="dashboard-home-link" href="{{ url_for('migration_estimates') }}">Seasonal estimates</a>
+      <a class="dashboard-home-link" href="{{ url_for('bird_library') }}">Life list</a>
+      <form method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="signout-button" type="submit">Sign out</button>
+      </form>
+    </div>
+  </header>
+
+  <section class="dashboard-welcome">
+    <p class="dashboard-kicker">EXPLORE YOUR NEIGHBORHOOD</p>
+    <h1>Nearby parks<br><span>& wetlands.</span></h1>
+    <p>Find mapped green spaces and wetlands around a location you choose.</p>
+  </section>
+
+  <section class="dashboard-panel nearby-location-panel" aria-labelledby="nearby-form-title">
+    <p class="panel-eyebrow">OPENSTREETMAP PLACES</p>
+    <h2 id="nearby-form-title">Choose a search location</h2>
+    <p class="nearby-intro">Your most recently saved sighting location is prefilled when available.</p>
+
+    <form method="post" action="{{ url_for('nearby_places') }}" novalidate data-location-control data-location-success-message="Location added. Choose Find nearby places to search.">
+      {{ form.hidden_tag() }}
+      <div class="location-heading">
+        <span>Coordinates</span>
+        <button class="photo-picker location-request-button" type="button" data-location-request>
+          Use my location
+        </button>
+      </div>
+      <p class="location-status" role="status" aria-live="polite" data-location-status>
+        Enter coordinates manually, or choose “Use my location” to request permission.
+      </p>
+      <div class="location-coordinate-grid">
+        <div class="field">
+          {{ form.latitude.label }}
+          {{ form.latitude(class_="text-input", min="-90", max="90", step="any", placeholder="e.g. 37.7749", aria_describedby="nearby-latitude-error") }}
+          {% if form.latitude.errors %}
+            <p class="field-error" id="nearby-latitude-error">{{ form.latitude.errors[0] }}</p>
+          {% endif %}
+        </div>
+        <div class="field">
+          {{ form.longitude.label }}
+          {{ form.longitude(class_="text-input", min="-180", max="180", step="any", placeholder="e.g. -122.4194", aria_describedby="nearby-longitude-error") }}
+          {% if form.longitude.errors %}
+            <p class="field-error" id="nearby-longitude-error">{{ form.longitude.errors[0] }}</p>
+          {% endif %}
+        </div>
+      </div>
+      <p class="nearby-privacy-note">
+        Selecting <strong>Find nearby places</strong> sends these coordinates to OpenStreetMap’s Overpass service for a 5 km search. They are not saved by this page.
+      </p>
+      {{ form.submit(class_="submit-button nearby-submit") }}
+    </form>
+  </section>
+
+  {% if lookup_error %}
+    <section class="dashboard-panel nearby-results" aria-labelledby="nearby-results-title">
+      <p class="panel-eyebrow">PLACE SEARCH UNAVAILABLE</p>
+      <h2 id="nearby-results-title">OpenStreetMap could not complete the search</h2>
+      <p class="nearby-error-message" role="alert">{{ lookup_error }}</p>
+      <p class="nearby-note">Check your connection or try again later. No sample places are shown.</p>
+    </section>
+  {% elif places is not none %}
+    <section class="dashboard-panel nearby-results" aria-labelledby="nearby-results-title">
+      <p class="panel-eyebrow">OPENSTREETMAP RESULTS</p>
+      <h2 id="nearby-results-title">Places within 5 km</h2>
+      <p class="nearby-note">Map and place data © OpenStreetMap contributors.</p>
+      <p class="nearby-map-status" role="status" aria-live="polite" data-map-status>
+        Loading the map. The place list remains available if map tiles cannot load.
+      </p>
+      <div id="nearby-map" class="nearby-map" role="region" aria-label="Map of nearby parks and wetlands"></div>
+      {% if places %}
+        <ul class="nearby-place-list">
+          {% for place in places %}
+            <li class="nearby-place-card">
+              <div>
+                <span class="nearby-place-category">{{ place.category }}</span>
+                <h3>{{ place.name }}</h3>
+                <p>{{ "%.1f"|format(place.distance_km) }} km away</p>
+              </div>
+              <a href="{{ place.osm_url }}" target="_blank" rel="noopener noreferrer">OpenStreetMap details</a>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <div class="bird-library-empty nearby-empty">
+          <h3>No mapped parks or wetlands found nearby.</h3>
+          <p>OpenStreetMap returned no matching places within 5 km. Try a different location.</p>
+        </div>
+      {% endif %}
+    </section>
+  {% endif %}
+</main>
+{% endblock %}
+
+{% block page_scripts %}
+  {% if map_center is not none %}
+    <script id="nearby-map-data" type="application/json">
+      {{ {"latitude": map_center.latitude, "longitude": map_center.longitude, "places": places}|tojson }}
+    </script>
+    <script src="{{ url_for('static', filename='nearby_places.js') }}" defer></script>
+  {% endif %}
+{% endblock %}

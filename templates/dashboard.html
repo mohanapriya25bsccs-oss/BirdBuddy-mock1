@@ -10,6 +10,7 @@
       <a class="dashboard-home-link" href="{{ url_for('identification_history') }}">Identification history</a>
       <a class="dashboard-home-link" href="{{ url_for('bird_library') }}">Life list</a>
       <a class="dashboard-home-link" href="{{ url_for('migration_estimates') }}">Seasonal estimates</a>
+      <a class="dashboard-home-link" href="{{ url_for('nearby_places') }}">Nearby places</a>
       <a class="dashboard-home-link" href="{{ url_for('index') }}">Home</a>
       <form method="post" action="{{ url_for('logout') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

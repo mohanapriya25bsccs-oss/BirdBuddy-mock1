@@ -57,6 +57,8 @@ MAX_PHOTO_PIXELS = 25_000_000
 PHOTO_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
 MAX_AUDIO_SIZE = 10 * 1024 * 1024
 MAX_AUDIO_RECORDING_SECONDS = 30
+MAX_NEARBY_PLACES = 50
+NEARBY_PLACES_RADIUS_METERS = 5000
 AUDIO_EXTENSIONS = {
     ".aif": "aiff",
     ".aiff": "aiff",
@@ -298,6 +300,10 @@ class MigrationForm(FlaskForm):
         return valid
 
 
+class NearbyPlacesForm(MigrationForm):
+    submit = SubmitField("Find nearby places")
+
+
 class InvalidPhotoError(ValueError):
     pass
 
@@ -311,6 +317,10 @@ class BirdAudioIdentificationError(RuntimeError):
 
 
 class BirdGeoEstimationError(RuntimeError):
+    pass
+
+
+class NearbyPlacesError(RuntimeError):
     pass
 
 
@@ -743,6 +753,121 @@ def _identify_bird(image_bytes):
 
 class WikipediaDetailsError(RuntimeError):
     pass
+
+
+def _parse_overpass_places(payload, center_latitude, center_longitude):
+    if not isinstance(payload, dict) or not isinstance(payload.get("elements"), list):
+        raise NearbyPlacesError(
+            "OpenStreetMap returned an invalid nearby places response. Please try again."
+        )
+    if payload.get("remark"):
+        raise NearbyPlacesError(
+            "OpenStreetMap's nearby places service reported an error. Please try again later."
+        )
+
+    places_by_id = {}
+    for element in payload["elements"]:
+        if not isinstance(element, dict):
+            continue
+        tags = element.get("tags")
+        if not isinstance(tags, dict):
+            continue
+        if tags.get("leisure") == "park" or tags.get("landuse") == "park":
+            category = "Park"
+        elif tags.get("natural") == "wetland" or tags.get("landuse") == "wetland":
+            category = "Wetland"
+        else:
+            continue
+
+        element_type = element.get("type")
+        element_id = element.get("id")
+        if element_type not in {"node", "way", "relation"} or not isinstance(element_id, int):
+            continue
+
+        position = element.get("center") if element_type != "node" else element
+        if not isinstance(position, dict):
+            continue
+        try:
+            latitude = float(position["lat"])
+            longitude = float(position["lon"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if (
+            not math.isfinite(latitude)
+            or not math.isfinite(longitude)
+            or not -90 <= latitude <= 90
+            or not -180 <= longitude <= 180
+        ):
+            continue
+
+        distance_latitude = math.radians(latitude - center_latitude)
+        distance_longitude = math.radians(longitude - center_longitude)
+        latitude_radians = math.radians(center_latitude)
+        place_latitude_radians = math.radians(latitude)
+        haversine = (
+            math.sin(distance_latitude / 2) ** 2
+            + math.cos(latitude_radians)
+            * math.cos(place_latitude_radians)
+            * math.sin(distance_longitude / 2) ** 2
+        )
+        distance_km = 6371 * 2 * math.asin(math.sqrt(min(1.0, haversine)))
+        name = tags.get("name") or tags.get("name:en")
+        if not isinstance(name, str) or not name.strip():
+            name = f"Unnamed mapped {category.lower()}"
+        places_by_id[f"{element_type}/{element_id}"] = {
+            "category": category,
+            "distance_km": distance_km,
+            "latitude": latitude,
+            "longitude": longitude,
+            "name": name.strip(),
+            "osm_url": f"https://www.openstreetmap.org/{element_type}/{element_id}",
+        }
+
+    return sorted(
+        places_by_id.values(),
+        key=lambda place: place["distance_km"],
+    )[:MAX_NEARBY_PLACES]
+
+
+def _fetch_nearby_places(latitude, longitude):
+    query = f"""[out:json][timeout:15];
+(
+  nwr(around:{NEARBY_PLACES_RADIUS_METERS},{latitude:.6f},{longitude:.6f})["leisure"="park"];
+  nwr(around:{NEARBY_PLACES_RADIUS_METERS},{latitude:.6f},{longitude:.6f})["landuse"="park"];
+  nwr(around:{NEARBY_PLACES_RADIUS_METERS},{latitude:.6f},{longitude:.6f})["natural"="wetland"];
+  nwr(around:{NEARBY_PLACES_RADIUS_METERS},{latitude:.6f},{longitude:.6f})["landuse"="wetland"];
+);
+out center {MAX_NEARBY_PLACES};
+"""
+    overpass_request = Request(
+        "https://overpass-api.de/api/interpreter",
+        data=urlencode({"data": query}).encode("utf-8"),
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "User-Agent": "BirdBuddy/1.0",
+        },
+    )
+    try:
+        with urlopen(overpass_request, timeout=20) as response:
+            response_body = response.read(2_000_001)
+        if len(response_body) > 2_000_000:
+            raise NearbyPlacesError(
+                "OpenStreetMap returned too much nearby places data. Try another location."
+            )
+        payload = json.loads(response_body)
+    except NearbyPlacesError:
+        raise
+    except HTTPError as error:
+        raise NearbyPlacesError(
+            "OpenStreetMap's nearby places service is temporarily unavailable. Please try again later."
+        ) from error
+    except (URLError, TimeoutError, OSError, UnicodeError, ValueError) as error:
+        raise NearbyPlacesError(
+            "OpenStreetMap's nearby places service could not be reached. Please try again later."
+        ) from error
+
+    return _parse_overpass_places(payload, latitude, longitude)
 
 
 def _fetch_wikimedia_json(url):
@@ -1310,6 +1435,60 @@ def create_app(test_config=None):
             return render_migration(form, estimation_error=str(error), status=503)
 
         return render_migration(form, estimates=estimates)
+
+    def render_nearby_places(form, places=None, map_center=None, lookup_error=None, status=200):
+        if request.method == "GET" and form.latitude.data is None and form.longitude.data is None:
+            latest_location = db.session.execute(
+                select(Sighting.latitude, Sighting.longitude)
+                .where(
+                    Sighting.user_id == current_user.id,
+                    Sighting.latitude.is_not(None),
+                    Sighting.longitude.is_not(None),
+                )
+                .order_by(Sighting.observed_at.desc(), Sighting.id.desc())
+                .limit(1)
+            ).first()
+            if latest_location is not None:
+                form.latitude.data, form.longitude.data = latest_location
+        return (
+            render_template(
+                "nearby_places.html",
+                form=form,
+                places=places,
+                map_center=map_center,
+                lookup_error=lookup_error,
+            ),
+            status,
+        )
+
+    @app.route("/nearby-places", methods=["GET", "POST"])
+    @login_required
+    def nearby_places():
+        form = NearbyPlacesForm()
+        if request.method == "GET":
+            return render_nearby_places(form)
+        if not form.validate_on_submit():
+            return render_nearby_places(form, status=400)
+        if form.latitude.data is None or form.longitude.data is None:
+            message = "Enter coordinates or use my location before searching for places."
+            form.latitude.errors.append(message)
+            form.longitude.errors.append(message)
+            return render_nearby_places(form, status=400)
+
+        try:
+            places = _fetch_nearby_places(form.latitude.data, form.longitude.data)
+        except NearbyPlacesError as error:
+            current_app.logger.exception("OpenStreetMap nearby places lookup failed.")
+            return render_nearby_places(form, lookup_error=str(error), status=502)
+
+        return render_nearby_places(
+            form,
+            places=places,
+            map_center={
+                "latitude": form.latitude.data,
+                "longitude": form.longitude.data,
+            },
+        )
 
     @app.get("/identification-history")
     @login_required

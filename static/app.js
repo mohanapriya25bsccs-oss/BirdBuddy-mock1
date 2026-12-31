@@ -395,13 +395,12 @@ if (audioRecorder) {
   });
 }
 
-const locationControl = document.querySelector("[data-location-control]");
-
-if (locationControl) {
+document.querySelectorAll("[data-location-control]").forEach((locationControl) => {
   const requestButton = locationControl.querySelector("[data-location-request]");
   const status = locationControl.querySelector("[data-location-status]");
   const latitudeInput = locationControl.querySelector('[name="latitude"]');
   const longitudeInput = locationControl.querySelector('[name="longitude"]');
+  if (!requestButton || !status || !latitudeInput || !longitudeInput) return;
 
   requestButton.addEventListener("click", () => {
     if (!navigator.geolocation) {
@@ -416,7 +415,9 @@ if (locationControl) {
         (position) => {
           latitudeInput.value = position.coords.latitude.toFixed(6);
           longitudeInput.value = position.coords.longitude.toFixed(6);
-          status.textContent = "Location added. You can adjust the coordinates before saving.";
+          status.textContent =
+            locationControl.dataset.locationSuccessMessage ||
+            "Location added. You can adjust the coordinates before continuing.";
           requestButton.disabled = false;
         },
         (error) => {
@@ -436,4 +437,4 @@ if (locationControl) {
       requestButton.disabled = false;
     }
   });
-}
+});

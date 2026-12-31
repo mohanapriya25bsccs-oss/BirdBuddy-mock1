@@ -4,6 +4,7 @@ import os
 import re
 import time
 import wave
+from urllib.parse import parse_qs
 
 os.environ.setdefault("SECRET_KEY", "test-only-secret-key-that-is-not-for-production")
 
@@ -19,6 +20,7 @@ from app import (
     BirdGeoEstimationError,
     BirdIdentificationError,
     BirdProfile,
+    NearbyPlacesError,
     MAX_AUDIO_SIZE,
     MAX_PHOTO_SIZE,
     Sighting,
@@ -1527,6 +1529,215 @@ def test_successful_login_sets_secure_session_and_allows_logout(client):
     assert signed_out.status_code == 200
     assert b"You have been signed out." in signed_out.data
     assert client.get("/dashboard").status_code == 302
+
+
+def test_overpass_results_include_named_parks_and_wetlands_nearest_first():
+    places = birdbuddy_app._parse_overpass_places(
+        {
+            "elements": [
+                {
+                    "type": "way",
+                    "id": 20,
+                    "center": {"lat": 37.78, "lon": -122.41},
+                    "tags": {"natural": "wetland", "name": "Heron Marsh"},
+                },
+                {
+                    "type": "node",
+                    "id": 10,
+                    "lat": 37.7749,
+                    "lon": -122.4194,
+                    "tags": {"leisure": "park", "name": "Riverside Park"},
+                },
+                {
+                    "type": "node",
+                    "id": 30,
+                    "lat": 37.775,
+                    "lon": -122.4194,
+                    "tags": {"landuse": "park"},
+                },
+                {
+                    "type": "node",
+                    "id": 40,
+                    "lat": 37.775,
+                    "lon": -122.4194,
+                    "tags": {"amenity": "cafe", "name": "Not a park"},
+                },
+            ]
+        },
+        37.7749,
+        -122.4194,
+    )
+
+    assert [place["name"] for place in places] == [
+        "Riverside Park",
+        "Unnamed mapped park",
+        "Heron Marsh",
+    ]
+    assert [place["category"] for place in places] == ["Park", "Park", "Wetland"]
+    assert places[0]["distance_km"] == pytest.approx(0)
+    assert places[0]["osm_url"] == "https://www.openstreetmap.org/node/10"
+
+
+def test_overpass_request_is_limited_and_returns_an_empty_result(monkeypatch):
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, _exception_type, _exception, _traceback):
+            return False
+
+        def read(self, limit):
+            assert limit == 2_000_001
+            return b'{"elements":[]}'
+
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        return Response()
+
+    monkeypatch.setattr(birdbuddy_app, "urlopen", fake_urlopen)
+
+    assert birdbuddy_app._fetch_nearby_places(37.7749, -122.4194) == []
+    request = captured["request"]
+    query = parse_qs(request.data.decode("utf-8"))["data"][0]
+    assert request.full_url == "https://overpass-api.de/api/interpreter"
+    assert captured["timeout"] == 20
+    assert "around:5000,37.774900,-122.419400" in query
+    assert '["leisure"="park"]' in query
+    assert '["natural"="wetland"]' in query
+    assert "out center 50;" in query
+
+
+def test_nearby_places_page_uses_only_the_users_saved_location(
+    monkeypatch, client, app
+):
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.flush()
+        db.session.add_all(
+            [
+                Sighting(
+                    user_id=1,
+                    species="Robin",
+                    latitude=37.7749,
+                    longitude=-122.4194,
+                    observed_at=datetime(2026, 5, 1, tzinfo=timezone.utc),
+                ),
+                Sighting(
+                    user_id=other_user.id,
+                    species="Blue jay",
+                    latitude=45.0,
+                    longitude=-73.0,
+                ),
+            ]
+        )
+        db.session.commit()
+
+    assert client.get("/nearby-places").status_code == 302
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    initial_page = client.get("/nearby-places")
+
+    assert initial_page.status_code == 200
+    assert b'value="37.7749"' in initial_page.data
+    assert b'value="-122.4194"' in initial_page.data
+    assert b'45.0' not in initial_page.data
+    assert b'-73.0' not in initial_page.data
+
+    def fake_places(latitude, longitude):
+        assert (latitude, longitude) == (37.7749, -122.4194)
+        return [
+            {
+                "category": "Park",
+                "distance_km": 0.4,
+                "latitude": 37.775,
+                "longitude": -122.42,
+                "name": "Riverside Park",
+                "osm_url": "https://www.openstreetmap.org/way/10",
+            }
+        ]
+
+    monkeypatch.setattr(birdbuddy_app, "_fetch_nearby_places", fake_places)
+    results = client.post(
+        "/nearby-places",
+        data={"latitude": "37.7749", "longitude": "-122.4194"},
+    )
+
+    assert results.status_code == 200
+    assert b"Riverside Park" in results.data
+    assert b"0.4 km away" in results.data
+    assert b"OpenStreetMap contributors" in results.data
+    assert b'id="nearby-map"' in results.data
+    assert b"Find nearby places" in results.data
+
+
+def test_nearby_places_distinguishes_empty_results_from_service_errors(
+    monkeypatch, client
+):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    monkeypatch.setattr(birdbuddy_app, "_fetch_nearby_places", lambda *_args: [])
+    empty_results = client.post(
+        "/nearby-places",
+        data={"latitude": "40", "longitude": "-75"},
+    )
+
+    assert empty_results.status_code == 200
+    assert b"No mapped parks or wetlands found nearby." in empty_results.data
+    assert b"PLACE SEARCH UNAVAILABLE" not in empty_results.data
+
+    def fail_lookup(_latitude, _longitude):
+        raise NearbyPlacesError("OpenStreetMap could not be reached.")
+
+    monkeypatch.setattr(birdbuddy_app, "_fetch_nearby_places", fail_lookup)
+    failed_results = client.post(
+        "/nearby-places",
+        data={"latitude": "40", "longitude": "-75"},
+    )
+
+    assert failed_results.status_code == 502
+    assert b"OpenStreetMap could not be reached." in failed_results.data
+    assert b"No sample places are shown." in failed_results.data
+
+
+def test_nearby_places_requires_complete_valid_coordinates(client, monkeypatch):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    monkeypatch.setattr(
+        birdbuddy_app,
+        "_fetch_nearby_places",
+        lambda *_args: pytest.fail("The lookup must not run for invalid coordinates."),
+    )
+
+    missing_location = client.post("/nearby-places", data={})
+    invalid_location = client.post(
+        "/nearby-places",
+        data={"latitude": "91", "longitude": "-75"},
+    )
+    partial_location = client.post(
+        "/nearby-places",
+        data={"latitude": "40"},
+    )
+
+    assert missing_location.status_code == 400
+    assert b"Enter coordinates or use my location" in missing_location.data
+    assert invalid_location.status_code == 400
+    assert b"Latitude must be between -90 and 90." in invalid_location.data
+    assert partial_location.status_code == 400
+    assert b"Enter both latitude and longitude" in partial_location.data
 
 
 def test_birdnet_week_uses_four_blocks_per_month():

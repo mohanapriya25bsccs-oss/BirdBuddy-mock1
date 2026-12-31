@@ -134,6 +134,21 @@ are used for that estimate and are not saved by the migration page or sent to a
 third-party inference service. On first use, BirdNET downloads and caches its
 Geo model and the corresponding taxonomy on the application server.
 
+## Nearby places
+
+The authenticated Nearby places page searches OpenStreetMap for parks and
+wetlands within 5 km of a chosen location and displays the returned places on a
+Leaflet map. The search runs only after **Find nearby places** is selected.
+Coordinates are sent to the OpenStreetMap Overpass service for that search and
+are not saved by this page. Browser location is requested only after the user
+selects **Use my location**; if permission is denied or unavailable, coordinates
+can be entered manually. A signed-in user's most recent saved sighting location
+is prefilled when available.
+
+Place results include OpenStreetMap links and attribution. An empty search is
+shown separately from service errors. If Leaflet or map tiles fail, the app
+reports the map problem while keeping any successful place list visible.
+
 ## Configuration
 
 Copy `.env.example` as a reference and set the variables in your environment:
