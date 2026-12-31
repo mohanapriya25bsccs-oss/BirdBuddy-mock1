@@ -60,8 +60,13 @@ the dashboard previews it before saving. Photos are limited to 5 MB, validated
 as images on the server, stored privately, and only served to their owner.
 New databases get the `sighting` table through `flask --app app init-db`.
 Existing databases should rerun that command to add the photo and identification
-columns, audio result data, and the cached bird-profile table. Empty dashboards
-show guidance instead of sample data.
+columns, audio result data, optional GPS coordinates, and the cached bird-profile
+table. Empty dashboards show guidance instead of sample data.
+
+Location is optional. The browser requests geolocation permission only after
+the user selects **Use my location**; latitude and longitude can also be entered
+manually. Coordinates are stored with the sighting and displayed only in the
+signed-in user's dashboard and identification history.
 
 The sighting form accepts WAV, MP3, OGG, FLAC, and AIFF files up to 10 MB, or
 records a sound as WAV through the browser microphone for up to 30 seconds. The

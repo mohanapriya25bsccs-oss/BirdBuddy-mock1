@@ -233,6 +233,8 @@ def test_init_db_adds_name_to_an_existing_user_table(app):
         assert sighting.audio_filename is None
         assert sighting.identification_label is None
         assert sighting.audio_detections is None
+        assert sighting.latitude is None
+        assert sighting.longitude is None
         assert sighting.confidence_score is None
         assert sighting.scientific_name is None
 
@@ -428,6 +430,79 @@ def test_sighting_log_requires_a_valid_observed_date(client, app):
 
     assert response.status_code == 400
     assert b"Choose the date you saw this bird." in response.data
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(Sighting.id))) == 0
+
+
+def test_sighting_log_saves_manual_coordinates_only_for_the_owner(client, app):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    response = client.post(
+        "/sightings",
+        data={
+            "species": "American Robin",
+            "observed_on": "2026-06-02",
+            "latitude": "37.7749",
+            "longitude": "-122.4194",
+        },
+    )
+
+    assert response.status_code == 302
+    dashboard = client.get("/dashboard")
+    assert b"Location: 37.774900, -122.419400" in dashboard.data
+    with app.app_context():
+        sighting = db.session.scalar(db.select(Sighting))
+        assert sighting is not None
+        assert sighting.user_id == 1
+        assert sighting.latitude == pytest.approx(37.7749)
+        assert sighting.longitude == pytest.approx(-122.4194)
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.commit()
+
+    other_client = app.test_client()
+    other_client.post(
+        "/login",
+        data={"email": "other@example.com", "password": "another-strong-password"},
+    )
+    assert b"37.774900" not in other_client.get("/dashboard").data
+
+
+@pytest.mark.parametrize(
+    ("latitude", "longitude"),
+    [
+        ("90.1", "20"),
+        ("-91", "1"),
+        ("20", "180.1"),
+        ("4", ""),
+        ("NaN", "3"),
+        ("Infinity", "0"),
+    ],
+)
+def test_sighting_log_rejects_invalid_coordinates(
+    client, app, latitude, longitude
+):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    response = client.post(
+        "/sightings",
+        data={
+            "species": "American Robin",
+            "observed_on": "2026-06-02",
+            "latitude": latitude,
+            "longitude": longitude,
+        },
+    )
+
+    assert response.status_code == 400
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Sighting.id))) == 0
 

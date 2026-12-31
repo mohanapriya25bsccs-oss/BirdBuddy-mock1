@@ -394,3 +394,46 @@ if (audioRecorder) {
     if (isRecording) stopRecording();
   });
 }
+
+const locationControl = document.querySelector("[data-location-control]");
+
+if (locationControl) {
+  const requestButton = locationControl.querySelector("[data-location-request]");
+  const status = locationControl.querySelector("[data-location-status]");
+  const latitudeInput = locationControl.querySelector('[name="latitude"]');
+  const longitudeInput = locationControl.querySelector('[name="longitude"]');
+
+  requestButton.addEventListener("click", () => {
+    if (!navigator.geolocation) {
+      status.textContent = "Location is unavailable in this browser. Enter coordinates manually.";
+      return;
+    }
+
+    requestButton.disabled = true;
+    status.textContent = "Waiting for location permission…";
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          latitudeInput.value = position.coords.latitude.toFixed(6);
+          longitudeInput.value = position.coords.longitude.toFixed(6);
+          status.textContent = "Location added. You can adjust the coordinates before saving.";
+          requestButton.disabled = false;
+        },
+        (error) => {
+          if (error.code === 1) {
+            status.textContent = "Location permission was denied. Enter coordinates manually.";
+          } else if (error.code === 3) {
+            status.textContent = "Location request timed out. Try again or enter coordinates manually.";
+          } else {
+            status.textContent = "Location could not be determined. Enter coordinates manually.";
+          }
+          requestButton.disabled = false;
+        },
+        { enableHighAccuracy: false, maximumAge: 0, timeout: 10000 },
+      );
+    } catch (_error) {
+      status.textContent = "Location could not be accessed. Enter coordinates manually.";
+      requestButton.disabled = false;
+    }
+  });
+}

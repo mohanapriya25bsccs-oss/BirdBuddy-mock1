@@ -448,6 +448,13 @@ a { color: inherit; }
 .photo-remove { padding: 6px; border: 0; background: transparent; color: #7b5c52; cursor: pointer; font-size: 10px; font-weight: 700; }
 .photo-client-error { margin: 8px 0 0; }
 .photo-client-error[hidden] { display: none; }
+.location-field { margin: 0 0 17px; }
+.location-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px; color: var(--forest); font-size: 11px; font-weight: 700; }
+.location-request-button { width: auto; min-height: 36px; }
+.location-privacy-note, .location-status { margin: 8px 0 0; color: #788575; font-size: 10px; line-height: 1.5; }
+.location-coordinate-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+.location-coordinate-grid .field { min-width: 0; margin: 0; }
+.sighting-location { margin: 6px 0 0; color: #788575; font-size: 11px; }
 .audio-upload-field { margin: 0 0 17px; }
 .audio-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .audio-stop-button[hidden] { display: none; }
@@ -679,6 +686,7 @@ a { color: inherit; }
   .bird-library-search { align-items: stretch; flex-direction: column; }
   .bird-library-search .submit-button { width: 100%; }
   .bird-library-grid { grid-template-columns: 1fr; }
+  .location-coordinate-grid { grid-template-columns: 1fr; }
   .dashboard-header-actions { flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
   .dashboard-home-link { font-size: 12px; }
   .signout-button { padding: 9px 12px; font-size: 12px; }

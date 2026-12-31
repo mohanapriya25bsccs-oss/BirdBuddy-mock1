@@ -149,6 +149,9 @@
                   {{ sighting.observed_at.strftime("%b %d, %Y") }}
                   {% if sighting.observed_at.strftime("%H:%M") != "00:00" %}· {{ sighting.observed_at.strftime("%I:%M %p") }}{% endif %}
                 </time>
+                {% if sighting.latitude is not none and sighting.longitude is not none %}
+                  <p class="sighting-location">Location: {{ "%.6f"|format(sighting.latitude) }}, {{ "%.6f"|format(sighting.longitude) }}</p>
+                {% endif %}
                 {% if sighting.audio_filename %}
                   <audio
                     class="activity-audio"
@@ -210,6 +213,34 @@
           {% if form.observed_on.errors %}
             <p class="field-error" id="observed-on-error">{{ form.observed_on.errors[0] }}</p>
           {% endif %}
+        </div>
+        <div class="location-field" data-location-control>
+          <div class="location-heading">
+            <span>Location <span class="optional-label">(optional)</span></span>
+            <button class="photo-picker location-request-button" type="button" data-location-request>
+              Use my location
+            </button>
+          </div>
+          <p class="location-privacy-note">Your coordinates are saved with this sighting and shown only in your account.</p>
+          <p class="location-status" role="status" aria-live="polite" data-location-status>
+            Choose “Use my location” to request permission, or enter coordinates manually.
+          </p>
+          <div class="location-coordinate-grid">
+            <div class="field">
+              {{ form.latitude.label }}
+              {{ form.latitude(class_="text-input", min="-90", max="90", step="any", placeholder="e.g. 37.7749", aria_describedby="latitude-error") }}
+              {% if form.latitude.errors %}
+                <p class="field-error" id="latitude-error">{{ form.latitude.errors[0] }}</p>
+              {% endif %}
+            </div>
+            <div class="field">
+              {{ form.longitude.label }}
+              {{ form.longitude(class_="text-input", min="-180", max="180", step="any", placeholder="e.g. -122.4194", aria_describedby="longitude-error") }}
+              {% if form.longitude.errors %}
+                <p class="field-error" id="longitude-error">{{ form.longitude.errors[0] }}</p>
+              {% endif %}
+            </div>
+          </div>
         </div>
         <div class="field">
           {{ form.notes.label }}

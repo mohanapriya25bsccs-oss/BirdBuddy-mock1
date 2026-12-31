@@ -49,6 +49,9 @@
               {{ result.observed_at.strftime("%b %d, %Y") }}
               {% if result.observed_at.strftime("%H:%M") != "00:00" %}· {{ result.observed_at.strftime("%I:%M %p") }}{% endif %}
             </time>
+            {% if result.latitude is not none and result.longitude is not none %}
+              <p class="sighting-location">Location: {{ "%.6f"|format(result.latitude) }}, {{ "%.6f"|format(result.longitude) }}</p>
+            {% endif %}
             {% if result.photo_filename and result.identification_label %}
               <h2>{{ result.identification_label }}</h2>
               {% if result.scientific_name %}

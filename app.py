@@ -39,8 +39,8 @@ from sqlalchemy import Float, Text, func, inspect, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.exceptions import RequestEntityTooLarge
-from wtforms import DateField, FileField, PasswordField, StringField, SubmitField, TextAreaField
-from wtforms.validators import DataRequired, EqualTo, Length, Optional, Regexp
+from wtforms import DateField, FileField, FloatField, PasswordField, StringField, SubmitField, TextAreaField
+from wtforms.validators import DataRequired, EqualTo, Length, NumberRange, Optional, Regexp
 
 db = SQLAlchemy()
 csrf = CSRFProtect()
@@ -96,6 +96,8 @@ class Sighting(db.Model):
     audio_filename = db.Column(db.String(40))
     identification_label = db.Column(db.String(100))
     audio_detections = db.Column(Text)
+    latitude = db.Column(Float)
+    longitude = db.Column(Float)
     confidence_score = db.Column(Float)
     scientific_name = db.Column(db.String(200))
     wikipedia_description = db.Column(Text)
@@ -223,6 +225,20 @@ class SightingForm(FlaskForm):
         format="%Y-%m-%d",
         validators=[DataRequired(message="Choose the date you saw this bird.")],
     )
+    latitude = FloatField(
+        "Latitude",
+        validators=[
+            Optional(),
+            NumberRange(min=-90, max=90, message="Latitude must be between -90 and 90."),
+        ],
+    )
+    longitude = FloatField(
+        "Longitude",
+        validators=[
+            Optional(),
+            NumberRange(min=-180, max=180, message="Longitude must be between -180 and 180."),
+        ],
+    )
     notes = TextAreaField(
         "Notes (optional)",
         validators=[Optional(), Length(max=500, message="Notes must be 500 characters or fewer.")],
@@ -232,6 +248,19 @@ class SightingForm(FlaskForm):
     gallery_audio = FileField("Choose an audio file")
     recorded_audio = FileField("Recorded bird sound")
     submit = SubmitField("Save sighting")
+
+    def validate(self, extra_validators=None):
+        valid = super().validate(extra_validators)
+        if (self.latitude.data is None) != (self.longitude.data is None):
+            message = "Enter both latitude and longitude, or leave both blank."
+            self.latitude.errors.append(message)
+            self.longitude.errors.append(message)
+            valid = False
+        for field in (self.latitude, self.longitude):
+            if field.data is not None and not math.isfinite(field.data):
+                field.errors.append("Enter a finite coordinate value.")
+                valid = False
+        return valid
 
 
 class InvalidPhotoError(ValueError):
@@ -1449,6 +1478,8 @@ def create_app(test_config=None):
                     user_id=current_user.id,
                     species=species,
                     notes=notes,
+                    latitude=form.latitude.data,
+                    longitude=form.longitude.data,
                     observed_at=datetime.combine(
                         form.observed_on.data,
                         time.min,
@@ -1619,6 +1650,8 @@ def create_app(test_config=None):
             "audio_filename": "VARCHAR(40)",
             "identification_label": "VARCHAR(100)",
             "audio_detections": "TEXT",
+            "latitude": "FLOAT",
+            "longitude": "FLOAT",
             "confidence_score": "FLOAT",
             "scientific_name": "VARCHAR(200)",
             "wikipedia_description": "TEXT",
