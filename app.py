@@ -4,19 +4,35 @@ import re
 import secrets
 import smtplib
 import ssl
+import uuid
+from io import BytesIO
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
 import click
-from flask import Flask, current_app, flash, make_response, redirect, render_template, request, session, url_for
+from flask import (
+    Flask,
+    abort,
+    current_app,
+    flash,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    send_from_directory,
+    session,
+    url_for,
+)
 from flask_login import LoginManager, UserMixin, current_user, login_required, login_user, logout_user
 from flask_sqlalchemy import SQLAlchemy
 from flask_wtf import CSRFProtect, FlaskForm
+from PIL import Image, ImageOps, UnidentifiedImageError
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from sqlalchemy import func, inspect, select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
-from wtforms import PasswordField, StringField, SubmitField, TextAreaField
+from werkzeug.exceptions import RequestEntityTooLarge
+from wtforms import FileField, PasswordField, StringField, SubmitField, TextAreaField
 from wtforms.validators import DataRequired, EqualTo, Length, Optional, Regexp
 
 db = SQLAlchemy()
@@ -28,6 +44,9 @@ login_manager.login_message_category = "info"
 
 EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 PASSWORD_RESET_SALT = "birdbuddy-password-reset"
+MAX_PHOTO_SIZE = 5 * 1024 * 1024
+MAX_PHOTO_PIXELS = 25_000_000
+PHOTO_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
 
 
 class User(UserMixin, db.Model):
@@ -44,6 +63,7 @@ class Sighting(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
     species = db.Column(db.String(100))
     notes = db.Column(db.String(500), nullable=False, default="")
+    photo_filename = db.Column(db.String(40))
     observed_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -136,7 +156,48 @@ class SightingForm(FlaskForm):
         "Notes (optional)",
         validators=[Optional(), Length(max=500, message="Notes must be 500 characters or fewer.")],
     )
+    gallery_photo = FileField("Choose from gallery")
+    camera_photo = FileField("Take a photo")
     submit = SubmitField("Save sighting")
+
+
+class InvalidPhotoError(ValueError):
+    pass
+
+
+def _process_sighting_photo(upload):
+    raw_image = upload.stream.read(MAX_PHOTO_SIZE + 1)
+    if len(raw_image) > MAX_PHOTO_SIZE:
+        raise InvalidPhotoError("Photo must be 5 MB or smaller.")
+    if not raw_image:
+        raise InvalidPhotoError("Choose a photo to upload.")
+
+    try:
+        with Image.open(BytesIO(raw_image)) as image:
+            image_format = image.format
+            if image_format not in PHOTO_FORMATS:
+                raise InvalidPhotoError("Choose a JPEG, PNG, or WebP photo.")
+            if image.width < 1 or image.height < 1 or image.width * image.height > MAX_PHOTO_PIXELS:
+                raise InvalidPhotoError("Photo dimensions must be 25 megapixels or smaller.")
+            image.verify()
+
+        with Image.open(BytesIO(raw_image)) as image:
+            image.load()
+            image = ImageOps.exif_transpose(image)
+            processed = BytesIO()
+            if image_format == "JPEG":
+                image.convert("RGB").save(processed, format="JPEG", quality=90, optimize=True)
+            elif image_format == "PNG":
+                image.save(processed, format="PNG", optimize=True)
+            else:
+                image.save(processed, format="WEBP", quality=90, method=6)
+    except (Image.DecompressionBombError, OSError, UnidentifiedImageError) as error:
+        raise InvalidPhotoError("That file is not a valid JPEG, PNG, or WebP image.") from error
+
+    processed_image = processed.getvalue()
+    if len(processed_image) > MAX_PHOTO_SIZE:
+        raise InvalidPhotoError("Photo must be 5 MB or smaller.")
+    return processed_image, PHOTO_FORMATS[image_format]
 
 
 def _password_reset_serializer():
@@ -231,6 +292,7 @@ def create_app(test_config=None):
         PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
         SESSION_REFRESH_EACH_REQUEST=True,
         WTF_CSRF_TIME_LIMIT=3600,
+        MAX_CONTENT_LENGTH=MAX_PHOTO_SIZE + 128 * 1024,
         APP_ENV=os.environ.get("APP_ENV", "development"),
         MAIL_SERVER=os.environ.get("MAIL_SERVER", ""),
         MAIL_PORT=int(os.environ.get("MAIL_PORT", "587")),
@@ -440,6 +502,42 @@ def create_app(test_config=None):
     def add_sighting():
         form = SightingForm()
         if form.validate_on_submit():
+            uploads = [
+                upload
+                for upload in (form.gallery_photo.data, form.camera_photo.data)
+                if upload is not None and upload.filename
+            ]
+            if len(uploads) > 1:
+                form.gallery_photo.errors.append("Choose one photo from either the gallery or camera.")
+                return render_dashboard(form), 400
+
+            photo_filename = None
+            photo_path = None
+            if uploads:
+                gallery_upload = form.gallery_photo.data
+                photo_field = (
+                    form.gallery_photo
+                    if gallery_upload is not None and gallery_upload.filename
+                    else form.camera_photo
+                )
+                try:
+                    photo_bytes, extension = _process_sighting_photo(uploads[0])
+                except InvalidPhotoError as error:
+                    photo_field.errors.append(str(error))
+                    return render_dashboard(form), 400
+
+                photo_filename = f"{uuid.uuid4().hex}.{extension}"
+                upload_directory = os.path.join(app.instance_path, "uploads")
+                os.makedirs(upload_directory, exist_ok=True)
+                photo_path = os.path.join(upload_directory, photo_filename)
+                try:
+                    with open(photo_path, "xb") as photo_file:
+                        photo_file.write(photo_bytes)
+                except OSError:
+                    current_app.logger.exception("Failed to store a sighting photo.")
+                    flash("The photo could not be saved. Please try again.", "error")
+                    return render_dashboard(form), 500
+
             species = form.species.data.strip() or None
             notes = form.notes.data.strip()
             db.session.add(
@@ -447,13 +545,46 @@ def create_app(test_config=None):
                     user_id=current_user.id,
                     species=species,
                     notes=notes,
+                    photo_filename=photo_filename,
                 )
             )
-            db.session.commit()
+            try:
+                db.session.commit()
+            except SQLAlchemyError:
+                db.session.rollback()
+                if photo_path:
+                    try:
+                        os.remove(photo_path)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        current_app.logger.exception("Failed to remove an unlinked sighting photo.")
+                raise
             flash("Your sighting has been saved.", "success")
             return redirect(url_for("dashboard"))
 
         return render_dashboard(form), 400
+
+    @app.get("/sightings/<int:sighting_id>/photo")
+    @login_required
+    def sighting_photo(sighting_id):
+        sighting = db.session.get(Sighting, sighting_id)
+        if sighting is None or sighting.user_id != current_user.id or not sighting.photo_filename:
+            abort(404)
+
+        response = send_from_directory(
+            os.path.join(app.instance_path, "uploads"),
+            sighting.photo_filename,
+        )
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.errorhandler(RequestEntityTooLarge)
+    def photo_request_too_large(_error):
+        if current_user.is_authenticated:
+            flash("Photo must be 5 MB or smaller.", "error")
+            return redirect(url_for("dashboard"))
+        return "Upload too large.", 413
 
     @app.post("/logout")
     @login_required
@@ -465,7 +596,7 @@ def create_app(test_config=None):
 
     @app.cli.command("init-db")
     def init_db():
-        """Create tables and upgrade the user table for account names."""
+        """Create tables and upgrade user and sighting tables."""
         db.create_all()
         user_columns = {column["name"] for column in inspect(db.engine).get_columns(User.__tablename__)}
         if "name" not in user_columns:
@@ -493,6 +624,10 @@ def create_app(test_config=None):
                         "WHERE password_reset_nonce = ''"
                     )
                 )
+        sighting_columns = {column["name"] for column in inspect(db.engine).get_columns(Sighting.__tablename__)}
+        if "photo_filename" not in sighting_columns:
+            with db.engine.begin() as connection:
+                connection.execute(text('ALTER TABLE "sighting" ADD COLUMN photo_filename VARCHAR(40)'))
         click.echo("Database tables created or updated.")
 
     @app.cli.command("create-user")

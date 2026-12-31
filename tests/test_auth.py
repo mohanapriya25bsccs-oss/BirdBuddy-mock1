@@ -1,3 +1,4 @@
+from io import BytesIO
 import os
 import re
 import time
@@ -5,9 +6,10 @@ import time
 os.environ.setdefault("SECRET_KEY", "test-only-secret-key-that-is-not-for-production")
 
 import pytest
+from PIL import Image
 from itsdangerous import URLSafeTimedSerializer
 
-from app import Sighting, User, create_app, db
+from app import MAX_PHOTO_SIZE, Sighting, User, create_app, db
 from werkzeug.security import check_password_hash, generate_password_hash
 
 
@@ -21,6 +23,7 @@ def app(tmp_path):
             "WTF_CSRF_ENABLED": False,
         }
     )
+    app.instance_path = str(tmp_path / "instance")
     with app.app_context():
         db.create_all()
         db.session.add(
@@ -30,7 +33,8 @@ def app(tmp_path):
             )
         )
         db.session.commit()
-        yield app
+    yield app
+    with app.app_context():
         db.session.remove()
         db.drop_all()
 
@@ -187,6 +191,18 @@ def test_init_db_adds_name_to_an_existing_user_table(app):
                 'INSERT INTO "user" (id, email, password_hash, created_at) '
                 "VALUES (1, 'legacy@example.com', 'old-hash', '2026-01-01 00:00:00')"
             )
+            connection.exec_driver_sql(
+                'CREATE TABLE "sighting" ('
+                "id INTEGER PRIMARY KEY, "
+                "user_id INTEGER NOT NULL, "
+                "species VARCHAR(100), "
+                "notes VARCHAR(500) NOT NULL, "
+                "observed_at DATETIME NOT NULL)"
+            )
+            connection.exec_driver_sql(
+                'INSERT INTO "sighting" (id, user_id, species, notes, observed_at) '
+                "VALUES (1, 1, 'Robin', '', '2026-01-01 00:00:00')"
+            )
 
     result = app.test_cli_runner().invoke(args=["init-db"])
 
@@ -196,6 +212,9 @@ def test_init_db_adds_name_to_an_existing_user_table(app):
         assert user is not None
         assert user.name == "legacy"
         assert len(user.password_reset_nonce) == 64
+        sighting = db.session.get(Sighting, 1)
+        assert sighting is not None
+        assert sighting.photo_filename is None
 
 
 def test_forgot_password_sends_link_without_revealing_account_existence(client, app, monkeypatch):
@@ -330,6 +349,10 @@ def test_dashboard_shows_empty_states_for_new_user(client):
     assert b"No sightings recorded yet." in response.data
     assert b"No species identified yet." in response.data
     assert b"Your journal is waiting." in response.data
+    assert b'data-photo-preview' in response.data
+    assert b'name="gallery_photo"' in response.data
+    assert b'name="camera_photo"' in response.data
+    assert b'capture="environment"' in response.data
 
 
 def test_dashboard_counts_distinct_species_and_logs_real_sightings(client, app):
@@ -385,6 +408,94 @@ def test_dashboard_only_shows_sightings_belonging_to_signed_in_user(client, app)
 
     assert b'<p class="stat-value">0</p>' in dashboard.data
     assert b"Blue jay" not in dashboard.data
+
+
+def _png_photo():
+    image = BytesIO()
+    Image.new("RGB", (4, 3), color=(28, 92, 63)).save(image, format="PNG")
+    image.seek(0)
+    return image
+
+
+def test_sighting_photo_is_validated_stored_and_private(client, app):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    upload_response = client.post(
+        "/sightings",
+        data={
+            "species": "Robin",
+            "notes": "On the fence.",
+            "gallery_photo": (_png_photo(), "garden.png"),
+        },
+    )
+
+    assert upload_response.status_code == 302
+    with app.app_context():
+        sighting = db.session.scalar(db.select(Sighting).where(Sighting.species == "Robin"))
+        assert sighting is not None
+        assert sighting.photo_filename.endswith(".png")
+        sighting_id = sighting.id
+        stored_photo = os.path.join(app.instance_path, "uploads", sighting.photo_filename)
+        assert os.path.isfile(stored_photo)
+
+    image_response = client.get(f"/sightings/{sighting_id}/photo")
+    assert image_response.status_code == 200
+    assert image_response.mimetype == "image/png"
+    with Image.open(BytesIO(image_response.data)) as image:
+        assert image.size == (4, 3)
+
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.commit()
+
+    other_client = app.test_client()
+    other_login = other_client.post(
+        "/login",
+        data={"email": "other@example.com", "password": "another-strong-password"},
+    )
+    assert other_login.status_code == 302
+    other_dashboard = other_client.get("/dashboard")
+    assert b"Welcome back, Other watcher." in other_dashboard.data
+    assert other_client.get(f"/sightings/{sighting_id}/photo").status_code == 404
+
+
+def test_sighting_rejects_invalid_photo_contents(client, app):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    response = client.post(
+        "/sightings",
+        data={"gallery_photo": (BytesIO(b"not an image"), "bird.png")},
+    )
+
+    assert response.status_code == 400
+    assert b"not a valid JPEG, PNG, or WebP image" in response.data
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(Sighting.id))) == 0
+
+
+def test_sighting_rejects_photos_over_five_megabytes(client):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    response = client.post(
+        "/sightings",
+        data={"gallery_photo": (BytesIO(b"x" * (MAX_PHOTO_SIZE + 1)), "bird.jpg")},
+    )
+
+    assert response.status_code == 400
+    assert b"Photo must be 5 MB or smaller." in response.data
 
 
 def test_successful_login_sets_secure_session_and_allows_logout(client):

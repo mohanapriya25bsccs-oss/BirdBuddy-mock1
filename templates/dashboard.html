@@ -71,9 +71,18 @@
         <ol class="activity-list">
           {% for sighting in recent_sightings %}
             <li class="activity-item">
-              <span class="activity-mark" aria-hidden="true">
-                <svg viewBox="0 0 32 32" fill="none"><path d="M25.8 5.3c-9.4.2-15.6 2.4-18 7.3-1.6 3.2-.3 6.7 2.8 8.1 3.6 1.6 7.6-.6 9.2-4.1 1-2.2 1.1-4.7.7-6.8 2.2-.9 4.1-2.2 5.3-4.5Z" stroke="currentColor" stroke-width="1.8"/><path d="M7.5 26.5c2.8-6.1 7-10.4 12.6-13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-              </span>
+              {% if sighting.photo_filename %}
+                <img
+                  class="activity-photo"
+                  src="{{ url_for('sighting_photo', sighting_id=sighting.id) }}"
+                  alt="Photo for {{ sighting.species or 'unidentified bird' }}"
+                  loading="lazy"
+                >
+              {% else %}
+                <span class="activity-mark" aria-hidden="true">
+                  <svg viewBox="0 0 32 32" fill="none"><path d="M25.8 5.3c-9.4.2-15.6 2.4-18 7.3-1.6 3.2-.3 6.7 2.8 8.1 3.6 1.6 7.6-.6 9.2-4.1 1-2.2 1.1-4.7.7-6.8 2.2-.9 4.1-2.2 5.3-4.5Z" stroke="currentColor" stroke-width="1.8"/><path d="M7.5 26.5c2.8-6.1 7-10.4 12.6-13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </span>
+              {% endif %}
               <div class="activity-details">
                 <h3>{{ sighting.species or "Unidentified bird" }}</h3>
                 <p>{{ sighting.notes or "A new moment added to your journal." }}</p>
@@ -96,7 +105,7 @@
       <h2 id="log-title">Log a sighting</h2>
       <p class="log-intro">Saw a visitor? Add it to your personal bird journal.</p>
 
-      <form method="post" action="{{ url_for('add_sighting') }}" novalidate>
+      <form method="post" action="{{ url_for('add_sighting') }}" enctype="multipart/form-data" novalidate>
         {{ form.hidden_tag() }}
         <div class="field">
           {{ form.species.label }}
@@ -111,6 +120,37 @@
           {% if form.notes.errors %}
             <p class="field-error" id="notes-error">{{ form.notes.errors[0] }}</p>
           {% endif %}
+        </div>
+        <div class="photo-upload-field">
+          <div class="photo-upload-heading">
+            <span>Bird photo <span class="optional-label">(optional)</span></span>
+            <span class="photo-limit">JPEG, PNG or WebP · up to 5 MB</span>
+          </div>
+          <div class="photo-pickers">
+            <label class="photo-picker">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="10" r="1.7" stroke="currentColor" stroke-width="1.5"/><path d="m5 17 4.3-4.3a1 1 0 0 1 1.4 0l2.1 2.1 2.5-2.5a1 1 0 0 1 1.4 0l2.3 2.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Choose from gallery</span>
+              {{ form.gallery_photo(class_="photo-input-visually-hidden", accept="image/jpeg,image/png,image/webp", data_photo_input="gallery") }}
+            </label>
+            <label class="photo-picker">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 8.5h3l1.5-2h7l1.5 2h3v10a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-10Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.3" stroke="currentColor" stroke-width="1.6"/></svg>
+              <span>Take a photo</span>
+              {{ form.camera_photo(class_="photo-input-visually-hidden", accept="image/jpeg,image/png,image/webp", capture="environment", data_photo_input="camera") }}
+            </label>
+          </div>
+          {% set photo_errors = form.gallery_photo.errors + form.camera_photo.errors %}
+          {% if photo_errors %}
+            <p class="field-error" id="photo-error">{{ photo_errors[0] }}</p>
+          {% endif %}
+          <p class="field-error photo-client-error" role="alert" data-photo-error hidden></p>
+          <div class="photo-preview" data-photo-preview hidden>
+            <img src="" alt="Preview of selected bird photo" data-photo-image>
+            <div class="photo-preview-details">
+              <strong data-photo-name></strong>
+              <span data-photo-size></span>
+            </div>
+            <button type="button" class="photo-remove" data-photo-clear>Remove</button>
+          </div>
         </div>
         <p class="log-hint">Not sure of the species? Leave it blank and add a note.</p>
         {{ form.submit(class_="submit-button") }}

@@ -44,8 +44,8 @@ secret key outside source control.
 
 If upgrading a database created by an earlier version, run
 `flask --app app init-db` once before starting the server; it adds the name
-and password-reset nonce columns, and uses each existing email's local part
-as a starting display name.
+and password-reset nonce columns, adds the sighting photo column, and uses
+each existing email's local part as a starting display name.
 
 The public homepage is available at <http://127.0.0.1:5000/>.
 
@@ -55,8 +55,12 @@ After signing in, the dashboard reads sightings belonging to that user from
 SQLite. It shows the total number of sightings, case-insensitive distinct
 identified species, and the six most recent sightings. Use **Log a sighting**
 to save a species name and optional note; leave the species blank for an
-unidentified bird. New databases get the `sighting` table through
-`flask --app app init-db`. Empty dashboards show guidance instead of sample data.
+unidentified bird. Add a JPEG, PNG, or WebP photo from the gallery or camera;
+the dashboard previews it before saving. Photos are limited to 5 MB, validated
+as images on the server, stored privately, and only served to their owner.
+New databases get the `sighting` table through `flask --app app init-db`.
+Existing databases should rerun that command to add the photo column. Empty
+dashboards show guidance instead of sample data.
 
 ## Configuration
 
