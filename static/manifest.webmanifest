@@ -1,0 +1,27 @@
+{
+  "id": "/",
+  "name": "BirdBuddy",
+  "short_name": "BirdBuddy",
+  "description": "A personal birdwatching journal and identification companion.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f5f2e9",
+  "theme_color": "#1f4d3a",
+  "categories": ["nature", "education"],
+  "icons": [
+    {
+      "src": "/static/icons/birdbuddy-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/birdbuddy-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

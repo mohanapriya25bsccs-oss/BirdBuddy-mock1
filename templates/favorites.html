@@ -6,14 +6,7 @@
 <main class="dashboard dashboard-page favorites-page">
   <header class="dashboard-header">
     {% include "_brand.html" %}
-    <div class="dashboard-header-actions">
-      <a class="dashboard-home-link" href="{{ url_for('dashboard') }}">Your space</a>
-      <a class="dashboard-home-link" href="{{ url_for('bird_library') }}">Life list</a>
-      <form method="post" action="{{ url_for('logout') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="signout-button" type="submit">Sign out</button>
-      </form>
-    </div>
+    {% include "_app_navigation.html" %}
   </header>
 
   <section class="dashboard-welcome">

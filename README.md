@@ -188,6 +188,15 @@ Place results include OpenStreetMap links and attribution. An empty search is
 shown separately from service errors. If Leaflet or map tiles fail, the app
 reports the map problem while keeping any successful place list visible.
 
+## Install on a phone
+
+BirdBuddy includes a web app manifest, Android-sized and Apple touch icons, and
+a service worker registered at the application root. Open the site over HTTPS
+(or `localhost`) and use **Install app** when the browser offers it. On iOS,
+choose **Add to Home Screen** from the browser's share menu. The service worker
+caches only the static app shell and a simple offline page; private pages,
+sightings, and uploads are always requested from the server and are not cached.
+
 ## Configuration
 
 Copy `.env.example` as a reference and set the variables in your environment:

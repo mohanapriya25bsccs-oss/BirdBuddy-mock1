@@ -307,11 +307,14 @@ a { color: inherit; }
 
 .dashboard { width: min(1120px, calc(100% - 40px)); min-height: 100vh; margin: auto; padding: 28px 0 70px; }
 .dashboard-header { display: flex; align-items: center; justify-content: space-between; }
-.dashboard-header-actions { display: flex; align-items: center; gap: 20px; }
+.dashboard-header-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
 .dashboard-home-link { color: #647064; font-size: 13px; font-weight: 600; text-decoration: none; }
 .dashboard-home-link:hover { color: var(--forest); }
+.dashboard-home-link[aria-current="page"] { color: var(--forest); text-decoration: underline; text-underline-offset: 4px; }
 .notification-count { display: inline-grid; min-width: 20px; height: 20px; margin-left: 6px; place-items: center; padding: 0 5px; border-radius: 999px; background: #e7eee5; color: var(--forest); font-size: 10px; font-weight: 700; }
 .signout-button { padding: 10px 16px; border: 1px solid #dfe5dc; border-radius: 10px; background: var(--white); color: var(--forest); cursor: pointer; font-size: 13px; font-weight: 600; }
+.install-app-button { padding: 9px 13px; border: 1px solid #cddbcf; border-radius: 10px; background: #edf2e9; color: var(--forest); cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; }
+.install-app-button:hover { border-color: #9bb9a3; background: #e2ecdf; }
 .dashboard-kicker { color: #668068; }
 .dashboard-welcome { margin: 68px 0 30px; }
 .dashboard-welcome h1 { margin: 12px 0; color: var(--forest); font-family: "Manrope", sans-serif; font-size: clamp(39px, 5vw, 56px); font-weight: 600; letter-spacing: -2.4px; line-height: 1.08; }
@@ -761,6 +764,7 @@ a { color: inherit; }
   .nearby-map { height: 320px; }
   .dashboard-header-actions { flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
   .dashboard-home-link { font-size: 12px; }
+  .install-app-button { padding: 8px 10px; font-size: 11px; }
   .notification-card { align-items: flex-start; flex-direction: column; }
   .signout-button { padding: 9px 12px; font-size: 12px; }
   .home-nav-shell, .home-hero-inner, .feature-inner, .closing-inner, .home-footer-inner { width: min(100% - 36px, 560px); }

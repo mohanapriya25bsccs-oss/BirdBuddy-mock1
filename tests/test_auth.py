@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from io import BytesIO
+import json
 import os
 import re
 import time
@@ -87,6 +88,64 @@ def test_homepage_has_navigation_and_responsive_feature_cards(client):
     assert b"Spot the familiar." in response.data
     assert b"Get to know your guests." in response.data
     assert b"Welcome a little more wild." in response.data
+
+
+def test_authenticated_navigation_connects_all_main_app_pages(client):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    response = client.get("/dashboard")
+
+    assert response.status_code == 200
+    assert b'aria-label="Account navigation"' in response.data
+    for path in (
+        "/dashboard",
+        "/birds",
+        "/favorites",
+        "/identification-history",
+        "/notifications",
+        "/profile",
+        "/migration-estimates",
+        "/nearby-places",
+        "/",
+    ):
+        assert f'href="{path}"'.encode() in response.data
+    assert b'action="/logout"' in response.data
+    assert b'data-install-app' in response.data
+
+
+def test_pwa_manifest_service_worker_and_icons_are_available(client):
+    homepage = client.get("/")
+    manifest_response = client.get("/static/manifest.webmanifest")
+    manifest = json.loads(manifest_response.get_data(as_text=True))
+
+    assert b'rel="manifest"' in homepage.data
+    assert manifest["name"] == "BirdBuddy"
+    assert manifest["display"] == "standalone"
+    assert manifest["start_url"] == "/"
+    icon_sizes = {icon["sizes"] for icon in manifest["icons"]}
+    assert icon_sizes == {"192x192", "512x512"}
+    for icon in manifest["icons"]:
+        icon_response = client.get(icon["src"])
+        assert icon_response.status_code == 200
+        expected_size = int(icon["sizes"].split("x")[0])
+        with Image.open(BytesIO(icon_response.data)) as icon_image:
+            assert icon_image.size == (expected_size, expected_size)
+    apple_icon = client.get("/static/icons/apple-touch-icon.png")
+    favicon = client.get("/static/icons/favicon-32.png")
+    with Image.open(BytesIO(apple_icon.data)) as icon_image:
+        assert icon_image.size == (180, 180)
+    with Image.open(BytesIO(favicon.data)) as icon_image:
+        assert icon_image.size == (32, 32)
+    assert client.get("/static/offline.html").status_code == 200
+
+    service_worker = client.get("/service-worker.js")
+    assert service_worker.status_code == 200
+    assert service_worker.headers["Service-Worker-Allowed"] == "/"
+    assert b"birdbuddy-shell-v1" in service_worker.data
+    assert b"/static/offline.html" in service_worker.data
 
 
 def test_signup_page_has_all_account_fields(client):

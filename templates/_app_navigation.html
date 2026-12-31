@@ -1,0 +1,18 @@
+<nav class="dashboard-header-actions" aria-label="Account navigation">
+  <a class="dashboard-home-link" href="{{ url_for('dashboard') }}" {% if request.endpoint == "dashboard" %}aria-current="page"{% endif %}>Your space</a>
+  <a class="dashboard-home-link" href="{{ url_for('bird_library') }}" {% if request.endpoint in ["bird_library", "bird_detail"] %}aria-current="page"{% endif %}>Life list</a>
+  <a class="dashboard-home-link" href="{{ url_for('favorite_birds') }}" {% if request.endpoint == "favorite_birds" %}aria-current="page"{% endif %}>Favorites</a>
+  <a class="dashboard-home-link" href="{{ url_for('identification_history') }}" {% if request.endpoint == "identification_history" %}aria-current="page"{% endif %}>History</a>
+  <a class="dashboard-home-link" href="{{ url_for('notifications') }}" {% if request.endpoint == "notifications" %}aria-current="page"{% endif %}>
+    Notifications{% if unread_notification_count|default(0) %}<span class="notification-count" aria-label="{{ unread_notification_count }} unread">{{ unread_notification_count }}</span>{% endif %}
+  </a>
+  <a class="dashboard-home-link" href="{{ url_for('profile') }}" {% if request.endpoint == "profile" %}aria-current="page"{% endif %}>Profile</a>
+  <a class="dashboard-home-link" href="{{ url_for('migration_estimates') }}" {% if request.endpoint == "migration_estimates" %}aria-current="page"{% endif %}>Seasonal</a>
+  <a class="dashboard-home-link" href="{{ url_for('nearby_places') }}" {% if request.endpoint == "nearby_places" %}aria-current="page"{% endif %}>Nearby</a>
+  <a class="dashboard-home-link" href="{{ url_for('index') }}">Home</a>
+  <button class="install-app-button" type="button" data-install-app hidden>Install app</button>
+  <form method="post" action="{{ url_for('logout') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="signout-button" type="submit">Sign out</button>
+  </form>
+</nav>
