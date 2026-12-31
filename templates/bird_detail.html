@@ -7,7 +7,7 @@
   <header class="dashboard-header">
     {% include "_brand.html" %}
     <div class="dashboard-header-actions">
-      <a class="dashboard-home-link" href="{{ url_for('bird_library') }}">Bird library</a>
+      <a class="dashboard-home-link" href="{{ url_for('bird_library') }}">Life list</a>
       <a class="dashboard-home-link" href="{{ url_for('dashboard') }}">Your space</a>
       <form method="post" action="{{ url_for('logout') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

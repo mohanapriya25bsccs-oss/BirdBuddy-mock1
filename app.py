@@ -1179,6 +1179,7 @@ def create_app(test_config=None):
                 species_key.label("species_key"),
                 func.min(func.trim(Sighting.species)).label("common_name"),
                 func.count(Sighting.id).label("sighting_count"),
+                func.min(Sighting.observed_at).label("first_seen_at"),
                 func.max(Sighting.scientific_name).label("sighting_scientific_name"),
                 func.max(BirdProfile.scientific_name).label("profile_scientific_name"),
                 func.max(BirdProfile.habitat).label("habitat"),
@@ -1240,6 +1241,7 @@ def create_app(test_config=None):
                     "species_key": row.species_key,
                     "common_name": row.common_name,
                     "sighting_count": row.sighting_count,
+                    "first_seen_at": row.first_seen_at,
                     "is_favorite": _bird_species_key(row.common_name) in favorite_keys,
                 }
             )

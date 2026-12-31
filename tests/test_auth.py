@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from io import BytesIO
 import os
 import re
@@ -1065,6 +1066,69 @@ def test_bird_library_lists_only_the_signed_in_users_species(client, app):
     assert b"Blue jay" not in response.data
     assert b"/birds/robin" in response.data
     assert client.get("/birds/blue%20jay").status_code == 404
+
+
+def test_life_list_first_seen_and_total_follow_sighting_changes(client, app):
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.flush()
+        oldest_sighting = Sighting(
+            user_id=1,
+            species="American Robin",
+            photo_filename="oldest-robin.png",
+            observed_at=datetime(2026, 1, 10, tzinfo=timezone.utc),
+        )
+        db.session.add_all(
+            [
+                oldest_sighting,
+                Sighting(
+                    user_id=1,
+                    species="American Robin",
+                    observed_at=datetime(2026, 2, 10, tzinfo=timezone.utc),
+                ),
+                Sighting(
+                    user_id=other_user.id,
+                    species="American Robin",
+                    observed_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+                ),
+            ]
+        )
+        db.session.commit()
+        oldest_sighting_id = oldest_sighting.id
+
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    initial_life_list = client.get("/birds")
+    assert b"2 total sightings" in initial_life_list.data
+    assert b"First seen Jan 10, 2026" in initial_life_list.data
+    assert initial_life_list.data.count(b'class="bird-library-card"') == 1
+
+    added_response = client.post(
+        "/sightings",
+        data={
+            "species": "American Robin",
+            "observed_on": "2026-03-10",
+        },
+    )
+    assert added_response.status_code == 302
+    updated_life_list = client.get("/birds")
+    assert b"3 total sightings" in updated_life_list.data
+    assert b"First seen Jan 10, 2026" in updated_life_list.data
+
+    deleted_response = client.post(
+        f"/identification-history/{oldest_sighting_id}/delete"
+    )
+    assert deleted_response.status_code == 302
+    refreshed_life_list = client.get("/birds")
+    assert b"2 total sightings" in refreshed_life_list.data
+    assert b"First seen Feb 10, 2026" in refreshed_life_list.data
 
 
 def test_audio_favorite_matches_are_private_to_each_user(client, app):

@@ -103,8 +103,11 @@ Deleting a history entry deletes its associated sighting and private media.
 
 ## Bird library
 
-The authenticated Bird library lists distinct species from the signed-in user's
-sightings and opens a page for each one. Search matches common names, scientific
+The authenticated Bird library is each user's life list: it groups their
+sightings by unique bird name and shows the first-seen date and total sightings.
+The list is queried from current sighting records, so adding or deleting a
+sighting updates its totals and first-seen date without a separate refresh job.
+It opens a page for each species. Search matches common names, scientific
 names, and habitat; missing bird profiles are fetched from Wikipedia when needed
 and cached in SQLite. Habitat, diet, description, and behavior excerpts are
 taken only from matching Wikipedia article sections; missing sections display

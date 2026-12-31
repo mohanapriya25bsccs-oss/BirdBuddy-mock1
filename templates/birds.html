@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Bird library | BirdBuddy{% endblock %}
+{% block title %}Bird life list | BirdBuddy{% endblock %}
 
 {% block content %}
 <main class="dashboard dashboard-page bird-library-page">
@@ -17,9 +17,9 @@
   </header>
 
   <section class="dashboard-welcome">
-    <p class="dashboard-kicker">YOUR BIRDBUDDY LIBRARY</p>
-    <h1>Birds you've<br><span>gotten to know.</span></h1>
-    <p>Explore the birds recorded in your sightings. Details are sourced from Wikipedia.</p>
+    <p class="dashboard-kicker">YOUR BIRD LIFE LIST</p>
+    <h1>Your bird<br><span>life list.</span></h1>
+    <p>Unique species from your sightings, with the first-seen date and total sightings. The list updates with your journal.</p>
   </section>
 
   {% with messages = get_flashed_messages(with_categories=true) %}
@@ -51,14 +51,15 @@
   {% endif %}
 
   {% if birds %}
-    <section class="bird-library-grid" aria-label="Birds in your library">
+    <section class="bird-library-grid" aria-label="Birds in your life list">
       {% for bird in birds %}
         <article class="bird-library-card">
           <a class="bird-library-card-link" href="{{ url_for('bird_detail', species_name=bird.species_key) }}">
             <span class="bird-library-mark" aria-hidden="true"></span>
             <span class="bird-library-card-copy">
               <strong>{{ bird.common_name }}</strong>
-              <span>{{ bird.sighting_count }} {% if bird.sighting_count == 1 %}sighting{% else %}sightings{% endif %}</span>
+              <span>{{ bird.sighting_count }} total {% if bird.sighting_count == 1 %}sighting{% else %}sightings{% endif %}</span>
+              <span>First seen {{ bird.first_seen_at.strftime("%b %d, %Y") }}</span>
             </span>
           </a>
           <form method="post" action="{{ url_for('toggle_bird_favorite', species_name=bird.species_key) }}">
@@ -80,7 +81,7 @@
     </section>
   {% else %}
     <section class="dashboard-panel bird-library-empty">
-      <h2>Your library is waiting.</h2>
+      <h2>Your life list is waiting.</h2>
       <p>Log a sighting and add a species name or a bird photo to start your library.</p>
       <a class="submit-button" href="{{ url_for('dashboard') }}">Log a sighting</a>
     </section>
