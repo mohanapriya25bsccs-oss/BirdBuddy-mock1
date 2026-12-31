@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+
+{% block title %}Identification history | BirdBuddy{% endblock %}
+
+{% block content %}
+<main class="dashboard dashboard-page identification-history-page">
+  <header class="dashboard-header">
+    {% include "_brand.html" %}
+    <div class="dashboard-header-actions">
+      <a class="dashboard-home-link" href="{{ url_for('dashboard') }}">Your space</a>
+      <a class="dashboard-home-link" href="{{ url_for('bird_library') }}">Bird library</a>
+      <form method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="signout-button" type="submit">Sign out</button>
+      </form>
+    </div>
+  </header>
+
+  <section class="dashboard-welcome">
+    <p class="dashboard-kicker">YOUR SAVED PHOTO RESULTS</p>
+    <h1>Identification<br><span>history.</span></h1>
+    <p>Review the photos and results you’ve saved. Each entry belongs to your account.</p>
+  </section>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      {% for category, message in messages %}
+        <div class="notice notice-{{ category }}" role="status">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+  {% endwith %}
+
+  {% if results %}
+    <section class="identification-history-list" aria-label="Saved photo identification results">
+      {% for result in results %}
+        <article class="identification-history-item">
+          <img
+            class="identification-history-photo"
+            src="{{ url_for('sighting_photo', sighting_id=result.id) }}"
+            alt="Saved photo{% if result.identification_label %} identified as {{ result.identification_label }}{% endif %}"
+            loading="lazy"
+          >
+          <div class="identification-history-copy">
+            <time datetime="{{ result.observed_at.isoformat() }}">
+              {{ result.observed_at.strftime("%b %d, %Y · %I:%M %p") }}
+            </time>
+            {% if result.identification_label %}
+              <h2>{{ result.identification_label }}</h2>
+              {% if result.scientific_name %}
+                <p>Scientific name: <i>{{ result.scientific_name }}</i></p>
+              {% endif %}
+              {% if result.confidence_score is not none %}
+                <p>Model confidence: {{ "%.1f"|format(result.confidence_score * 100) }}%</p>
+                {% if result.confidence_score < low_confidence_threshold %}
+                  <p class="identification-low-confidence" role="note">Low confidence. Treat this identification as uncertain.</p>
+                {% endif %}
+              {% else %}
+                <p>Model confidence unavailable.</p>
+              {% endif %}
+              {% if result.wikipedia_description %}
+                <p>{{ result.wikipedia_description }}</p>
+              {% endif %}
+              {% if result.wikipedia_url %}
+                <p><a href="{{ result.wikipedia_url }}" target="_blank" rel="noopener noreferrer">Wikipedia source</a></p>
+              {% endif %}
+              {% if result.wikidata_url %}
+                <p><a href="{{ result.wikidata_url }}" target="_blank" rel="noopener noreferrer">Wikidata source</a></p>
+              {% endif %}
+            {% else %}
+              <h2>No AI identification returned</h2>
+              <p>This photo was saved, but BirdBuddy did not return an identification result.</p>
+              {% if result.species %}
+                <p>Species recorded: {{ result.species }}</p>
+              {% endif %}
+            {% endif %}
+            {% if result.notes %}
+              <p>{{ result.notes }}</p>
+            {% endif %}
+          </div>
+          <form
+            class="history-delete-form"
+            method="post"
+            action="{{ url_for('delete_identification_history', sighting_id=result.id) }}"
+            data-confirm="Delete this saved photo result and its sighting? This cannot be undone."
+          >
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="history-delete-button" type="submit">Delete result</button>
+          </form>
+        </article>
+      {% endfor %}
+    </section>
+  {% else %}
+    <section class="dashboard-panel bird-library-empty">
+      <h2>No photo results yet.</h2>
+      <p>Upload a bird photo with a sighting to save an identification result here.</p>
+      <a class="submit-button" href="{{ url_for('dashboard') }}">Back to your space</a>
+    </section>
+  {% endif %}
+</main>
+{% endblock %}

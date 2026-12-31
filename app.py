@@ -839,6 +839,59 @@ def create_app(test_config=None):
     def dashboard():
         return render_dashboard(SightingForm())
 
+    @app.get("/identification-history")
+    @login_required
+    def identification_history():
+        results = db.session.scalars(
+            select(Sighting)
+            .where(
+                Sighting.user_id == current_user.id,
+                Sighting.photo_filename.is_not(None),
+            )
+            .order_by(Sighting.observed_at.desc(), Sighting.id.desc())
+        ).all()
+        return render_template(
+            "identification_history.html",
+            results=results,
+            low_confidence_threshold=LOW_CONFIDENCE_THRESHOLD,
+        )
+
+    @app.post("/identification-history/<int:sighting_id>/delete")
+    @login_required
+    def delete_identification_history(sighting_id):
+        sighting = db.session.scalar(
+            select(Sighting).where(
+                Sighting.id == sighting_id,
+                Sighting.user_id == current_user.id,
+                Sighting.photo_filename.is_not(None),
+            )
+        )
+        if sighting is None:
+            abort(404)
+
+        photo_filename = sighting.photo_filename
+        db.session.delete(sighting)
+        db.session.commit()
+
+        upload_directory = os.path.join(app.instance_path, "uploads")
+        photo_path = os.path.join(upload_directory, os.path.basename(photo_filename))
+        storage_removal_failed = False
+        try:
+            os.remove(photo_path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            current_app.logger.exception("Failed to remove a deleted identification photo.")
+            storage_removal_failed = True
+        if storage_removal_failed:
+            flash(
+                "The saved result was deleted, but its photo could not be removed from storage.",
+                "warning",
+            )
+        else:
+            flash("The saved photo result was deleted.", "success")
+        return redirect(url_for("identification_history"))
+
     @app.get("/birds")
     @login_required
     def bird_library():

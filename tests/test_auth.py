@@ -816,6 +816,125 @@ def test_bird_library_search_matches_names_scientific_names_and_habitat(
     assert profile_fetches == ["American Robin", "Green Heron"]
 
 
+def test_identification_history_shows_only_the_users_photo_results(client, app):
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.flush()
+        own_result = Sighting(
+            user_id=1,
+            species="Northern Cardinal",
+            photo_filename="own-photo.png",
+            identification_label="Northern Cardinal",
+            confidence_score=0.94,
+            scientific_name="Cardinalis cardinalis",
+        )
+        db.session.add_all(
+            [
+                own_result,
+                Sighting(
+                    user_id=1,
+                    species=None,
+                    photo_filename="unidentified-photo.png",
+                ),
+                Sighting(
+                    user_id=1,
+                    species="Robin",
+                    photo_filename=None,
+                ),
+                Sighting(
+                    user_id=other_user.id,
+                    species="Blue jay",
+                    photo_filename="other-photo.png",
+                    identification_label="Blue jay",
+                ),
+            ]
+        )
+        db.session.commit()
+        own_result_id = own_result.id
+        other_result_id = db.session.scalar(
+            db.select(Sighting.id).where(Sighting.user_id == other_user.id)
+        )
+
+    assert client.get("/identification-history").status_code == 302
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    response = client.get("/identification-history")
+
+    assert response.status_code == 200
+    assert b"Northern Cardinal" in response.data
+    assert b"Cardinalis cardinalis" in response.data
+    assert b"No AI identification returned" in response.data
+    assert b"Blue jay" not in response.data
+    assert f"/sightings/{own_result_id}/photo".encode() in response.data
+    assert f"/sightings/{other_result_id}/photo".encode() not in response.data
+    dashboard = client.get("/dashboard")
+    assert b'href="/identification-history"' in dashboard.data
+
+
+def test_user_can_delete_only_their_own_identification_history(client, app):
+    upload_directory = os.path.join(app.instance_path, "uploads")
+    os.makedirs(upload_directory, exist_ok=True)
+    own_photo_path = os.path.join(upload_directory, "owned-result.png")
+    with open(own_photo_path, "wb") as photo_file:
+        photo_file.write(b"test photo")
+
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.flush()
+        own_result = Sighting(
+            user_id=1,
+            species="American Robin",
+            photo_filename="owned-result.png",
+            identification_label="American Robin",
+        )
+        other_result = Sighting(
+            user_id=other_user.id,
+            species="Blue jay",
+            photo_filename="other-result.png",
+            identification_label="Blue jay",
+        )
+        db.session.add_all([own_result, other_result])
+        db.session.commit()
+        own_result_id = own_result.id
+        other_result_id = other_result.id
+
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    response = client.post(
+        f"/identification-history/{own_result_id}/delete",
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/identification-history")
+    assert not os.path.exists(own_photo_path)
+    with app.app_context():
+        assert db.session.get(Sighting, own_result_id) is None
+        assert db.session.get(Sighting, other_result_id) is not None
+
+    forbidden_delete = client.post(
+        f"/identification-history/{other_result_id}/delete"
+    )
+
+    assert forbidden_delete.status_code == 404
+    with app.app_context():
+        assert db.session.get(Sighting, other_result_id) is not None
+
+
 def test_bird_detail_fetches_and_caches_wikipedia_profile(monkeypatch, client, app):
     details = {
         "scientific_name": "Turdus migratorius",

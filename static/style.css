@@ -280,6 +280,7 @@ a { color: inherit; }
 .notice-error { background: #f9eeeb; color: #84372f; }
 .notice-success { background: #edf4ec; color: #315a3b; }
 .notice-info { background: #eff3ed; color: #435b48; }
+.notice-warning { background: #fff4df; color: #80530c; }
 
 .submit-button {
   width: 100%;
@@ -374,6 +375,17 @@ a { color: inherit; }
 .bird-library-empty h2 { margin: 0 0 7px; color: var(--forest); font-family: "Manrope", sans-serif; font-size: 21px; }
 .bird-library-empty p { margin: 0 0 18px; color: #7d867b; font-size: 13px; line-height: 1.6; }
 .bird-library-empty .submit-button { display: inline-flex; width: auto; align-items: center; justify-content: center; text-decoration: none; }
+.identification-history-list { display: grid; gap: 14px; }
+.identification-history-item { display: grid; grid-template-columns: minmax(135px, .7fr) minmax(0, 1.3fr) auto; align-items: start; gap: 18px; padding: 17px; border: 1px solid #e8ebe4; border-radius: 15px; background: var(--white); }
+.identification-history-photo { width: 100%; aspect-ratio: 4 / 3; border-radius: 11px; background: #edf2e9; object-fit: cover; }
+.identification-history-copy { min-width: 0; }
+.identification-history-copy h2 { margin: 0 0 8px; overflow-wrap: anywhere; color: var(--forest); font-family: "Manrope", sans-serif; font-size: 19px; }
+.identification-history-copy p { margin: 5px 0; overflow-wrap: anywhere; color: #647064; font-size: 12px; line-height: 1.6; }
+.identification-history-copy time { display: block; margin: 0 0 8px; color: #87927f; font-size: 11px; }
+.identification-history-copy a { color: #315f43; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.history-delete-button { padding: 9px 12px; border: 1px solid #ead4d0; border-radius: 9px; background: #fff8f6; color: #8d3f35; cursor: pointer; font: inherit; font-size: 12px; font-weight: 700; }
+.history-delete-button:hover { border-color: #d7aaa2; background: #fff1ed; }
+.history-delete-button:focus-visible { outline: 3px solid #d5aaa2; outline-offset: 2px; }
 .bird-detail-hero { display: grid; grid-template-columns: minmax(190px, .75fr) minmax(0, 1.25fr); align-items: center; gap: 25px; margin: 38px 0 20px; padding: 22px; border: 1px solid #e8ebe4; border-radius: 17px; background: var(--white); }
 .bird-detail-photo, .bird-detail-photo-unavailable { display: grid; width: 100%; aspect-ratio: 4 / 3; place-items: center; border-radius: 12px; background: #edf2e9; color: #788575; object-fit: cover; font-size: 13px; }
 .bird-detail-heading h1 { margin: 0 0 10px; color: var(--forest); font-family: "Manrope", sans-serif; font-size: clamp(29px, 5vw, 42px); letter-spacing: -1.2px; }
@@ -628,6 +640,7 @@ a { color: inherit; }
 @media (max-width: 760px) {
   body { min-height: 100svh; }
   .dashboard { width: min(100% - 24px, 600px); padding: 18px 0 44px; }
+  .dashboard-header { flex-wrap: wrap; gap: 12px; }
   .dashboard-welcome { margin: 45px 0 23px; }
   .dashboard-welcome h1 { font-size: 42px; }
   .dashboard-stats { gap: 11px; }
@@ -639,10 +652,12 @@ a { color: inherit; }
   .bird-detail-hero { grid-template-columns: 1fr; gap: 15px; margin-top: 25px; padding: 16px; }
   .bird-detail-photo, .bird-detail-photo-unavailable { max-height: 270px; }
   .bird-detail-facts { grid-template-columns: 1fr; }
+  .identification-history-item { grid-template-columns: 92px minmax(0, 1fr); gap: 12px; padding: 13px; }
+  .history-delete-form { grid-column: 1 / -1; justify-self: end; }
   .bird-library-search { align-items: stretch; flex-direction: column; }
   .bird-library-search .submit-button { width: 100%; }
   .bird-library-grid { grid-template-columns: 1fr; }
-  .dashboard-header-actions { gap: 12px; }
+  .dashboard-header-actions { flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
   .dashboard-home-link { font-size: 12px; }
   .signout-button { padding: 9px 12px; font-size: 12px; }
   .home-nav-shell, .home-hero-inner, .feature-inner, .closing-inner, .home-footer-inner { width: min(100% - 36px, 560px); }

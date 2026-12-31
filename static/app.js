@@ -9,6 +9,12 @@ document.querySelectorAll("[data-password-toggle]").forEach((toggle) => {
   });
 });
 
+document.querySelectorAll("[data-confirm]").forEach((form) => {
+  form.addEventListener("submit", (event) => {
+    if (!window.confirm(form.dataset.confirm)) event.preventDefault();
+  });
+});
+
 const menuToggle = document.querySelector("[data-nav-toggle]");
 const mobileNav = document.querySelector("[data-mobile-nav]");
 

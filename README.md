@@ -78,6 +78,15 @@ sources are linked in the result. Unavailable reference details are left blank
 and reported rather than fabricated. Predictions are suggestions and can be
 incorrect.
 
+### Identification history
+
+The authenticated Identification History page lists the signed-in user's saved
+photo results, including the uploaded photo, model result, confidence, and
+available source details. Photo uploads that did not produce an identification
+are shown as such rather than assigned a guessed result. Deleting a history
+entry deletes its associated sighting and private photo. Sound identification
+is not currently supported.
+
 ## Bird library
 
 The authenticated Bird library lists distinct species from the signed-in user's
