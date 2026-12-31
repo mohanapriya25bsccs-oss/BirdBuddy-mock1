@@ -377,6 +377,8 @@ def test_dashboard_shows_empty_states_for_new_user(client):
     assert b'data-max-seconds="30"' in response.data
     assert b'data-audio-preview' in response.data
     assert b'capture="environment"' in response.data
+    assert b'name="observed_on"' in response.data
+    assert b'type="date"' in response.data
 
 
 def test_dashboard_counts_distinct_species_and_logs_real_sightings(client, app):
@@ -385,9 +387,9 @@ def test_dashboard_counts_distinct_species_and_logs_real_sightings(client, app):
         data={"email": "bird@example.com", "password": "a-strong-test-password"},
     )
     sightings = [
-        {"species": " Northern Cardinal ", "notes": "At the feeder."},
-        {"species": "northern cardinal", "notes": "Back again."},
-        {"species": "", "notes": "A quick flutter."},
+        {"species": " Northern Cardinal ", "notes": "At the feeder.", "observed_on": "2026-06-02"},
+        {"species": "northern cardinal", "notes": "Back again.", "observed_on": "2026-06-02"},
+        {"species": "", "notes": "A quick flutter.", "observed_on": "2026-06-02"},
     ]
     for sighting in sightings:
         response = client.post("/sightings", data=sighting)
@@ -408,8 +410,26 @@ def test_dashboard_counts_distinct_species_and_logs_real_sightings(client, app):
         ).all()
         assert len(records) == 3
         assert all(record.user_id == 1 for record in records)
+        assert all(record.observed_at.date().isoformat() == "2026-06-02" for record in records)
         assert records[0].species == "Northern Cardinal"
         assert records[2].species is None
+
+
+def test_sighting_log_requires_a_valid_observed_date(client, app):
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    response = client.post(
+        "/sightings",
+        data={"species": "American Robin", "observed_on": ""},
+    )
+
+    assert response.status_code == 400
+    assert b"Choose the date you saw this bird." in response.data
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(Sighting.id))) == 0
 
 
 def test_dashboard_only_shows_sightings_belonging_to_signed_in_user(client, app):
@@ -478,6 +498,7 @@ def test_sighting_photo_is_validated_stored_and_private(monkeypatch, client, app
         data={
             "species": "Robin",
             "notes": "On the fence.",
+            "observed_on": "2026-05-14",
             "gallery_photo": (_png_photo(), "garden.png"),
         },
     )
@@ -533,7 +554,10 @@ def test_audio_recording_upload_is_saved_playable_and_private(client, app, monke
     )
     upload_response = client.post(
         "/sightings",
-        data={"gallery_audio": (_wav_recording(), "garden.wav")},
+        data={
+            "gallery_audio": (_wav_recording(), "garden.wav"),
+            "observed_on": "2026-05-14",
+        },
     )
 
     assert upload_response.status_code == 302
@@ -582,7 +606,10 @@ def test_sighting_rejects_invalid_and_oversized_audio(client, app):
     )
     invalid_response = client.post(
         "/sightings",
-        data={"gallery_audio": (BytesIO(b"not audio"), "bird.wav")},
+        data={
+            "gallery_audio": (BytesIO(b"not audio"), "bird.wav"),
+            "observed_on": "2026-05-14",
+        },
     )
     oversized_response = client.post(
         "/sightings",
@@ -590,7 +617,8 @@ def test_sighting_rejects_invalid_and_oversized_audio(client, app):
             "gallery_audio": (
                 BytesIO(b"x" * (MAX_AUDIO_SIZE + 1)),
                 "bird.wav",
-            )
+            ),
+            "observed_on": "2026-05-14",
         },
     )
 
@@ -684,7 +712,10 @@ def test_audio_inference_failure_saves_recording_without_fake_detections(
 
     response = client.post(
         "/sightings",
-        data={"gallery_audio": (_wav_recording(), "garden.wav")},
+        data={
+            "gallery_audio": (_wav_recording(), "garden.wav"),
+            "observed_on": "2026-05-14",
+        },
         follow_redirects=True,
     )
 
@@ -713,7 +744,10 @@ def test_sighting_species_comes_from_model_prediction(monkeypatch, client, app):
 
     response = client.post(
         "/sightings",
-        data={"gallery_photo": (_png_photo(), "bird.png")},
+        data={
+            "gallery_photo": (_png_photo(), "bird.png"),
+            "observed_on": "2026-05-14",
+        },
     )
 
     assert response.status_code == 302
@@ -746,7 +780,10 @@ def test_dashboard_flags_low_confidence_predictions(monkeypatch, client):
 
     client.post(
         "/sightings",
-        data={"gallery_photo": (_png_photo(), "bird.png")},
+        data={
+            "gallery_photo": (_png_photo(), "bird.png"),
+            "observed_on": "2026-05-14",
+        },
     )
 
     dashboard = client.get("/dashboard")
@@ -772,7 +809,10 @@ def test_wikipedia_failure_keeps_model_result_without_fabricated_details(monkeyp
 
     client.post(
         "/sightings",
-        data={"gallery_photo": (_png_photo(), "bird.png")},
+        data={
+            "gallery_photo": (_png_photo(), "bird.png"),
+            "observed_on": "2026-05-14",
+        },
     )
 
     dashboard = client.get("/dashboard")
@@ -801,7 +841,10 @@ def test_sighting_is_saved_unidentified_when_model_fails(monkeypatch, client, ap
 
     response = client.post(
         "/sightings",
-        data={"gallery_photo": (_png_photo(), "bird.png")},
+        data={
+            "gallery_photo": (_png_photo(), "bird.png"),
+            "observed_on": "2026-05-14",
+        },
     )
 
     assert response.status_code == 302
@@ -1294,7 +1337,10 @@ def test_sighting_rejects_invalid_photo_contents(client, app):
 
     response = client.post(
         "/sightings",
-        data={"gallery_photo": (BytesIO(b"not an image"), "bird.png")},
+        data={
+            "gallery_photo": (BytesIO(b"not an image"), "bird.png"),
+            "observed_on": "2026-05-14",
+        },
     )
 
     assert response.status_code == 400
@@ -1311,7 +1357,10 @@ def test_sighting_rejects_photos_over_five_megabytes(client):
 
     response = client.post(
         "/sightings",
-        data={"gallery_photo": (BytesIO(b"x" * (MAX_PHOTO_SIZE + 1)), "bird.jpg")},
+        data={
+            "gallery_photo": (BytesIO(b"x" * (MAX_PHOTO_SIZE + 1)), "bird.jpg"),
+            "observed_on": "2026-05-14",
+        },
     )
 
     assert response.status_code == 400

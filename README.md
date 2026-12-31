@@ -54,8 +54,8 @@ The public homepage is available at <http://127.0.0.1:5000/>.
 After signing in, the dashboard reads sightings belonging to that user from
 SQLite. It shows the total number of sightings, case-insensitive distinct
 identified species, and the six most recent sightings. Use **Log a sighting**
-to save a species name and optional note; leave the species blank for an
-unidentified bird. Add a JPEG, PNG, or WebP photo from the gallery or camera;
+to save the bird name, date observed, and an optional note; leave the bird name
+blank for an unidentified bird. Add a JPEG, PNG, or WebP photo from the gallery or camera;
 the dashboard previews it before saving. Photos are limited to 5 MB, validated
 as images on the server, stored privately, and only served to their owner.
 New databases get the `sighting` table through `flask --app app init-db`.

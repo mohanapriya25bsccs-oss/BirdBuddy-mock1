@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from io import BytesIO
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from email.message import EmailMessage
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlparse
@@ -39,7 +39,7 @@ from sqlalchemy import Float, Text, func, inspect, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.exceptions import RequestEntityTooLarge
-from wtforms import FileField, PasswordField, StringField, SubmitField, TextAreaField
+from wtforms import DateField, FileField, PasswordField, StringField, SubmitField, TextAreaField
 from wtforms.validators import DataRequired, EqualTo, Length, Optional, Regexp
 
 db = SQLAlchemy()
@@ -215,8 +215,13 @@ class ResetPasswordForm(FlaskForm):
 
 class SightingForm(FlaskForm):
     species = StringField(
-        "Species (optional)",
+        "Bird name (optional)",
         validators=[Optional(), Length(max=100, message="Species must be 100 characters or fewer.")],
+    )
+    observed_on = DateField(
+        "Date observed",
+        format="%Y-%m-%d",
+        validators=[DataRequired(message="Choose the date you saw this bird.")],
     )
     notes = TextAreaField(
         "Notes (optional)",
@@ -1004,6 +1009,8 @@ def create_app(test_config=None):
         return render_reset(form)
 
     def render_dashboard(form):
+        if request.method == "GET" and form.observed_on.data is None:
+            form.observed_on.data = date.today()
         user_sightings = Sighting.user_id == current_user.id
         total_sightings = db.session.scalar(
             select(func.count(Sighting.id)).where(user_sightings)
@@ -1442,6 +1449,11 @@ def create_app(test_config=None):
                     user_id=current_user.id,
                     species=species,
                     notes=notes,
+                    observed_at=datetime.combine(
+                        form.observed_on.data,
+                        time.min,
+                        tzinfo=timezone.utc,
+                    ),
                     photo_filename=photo_filename,
                     audio_filename=audio_filename,
                     identification_label=identified_species,

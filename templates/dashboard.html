@@ -145,7 +145,10 @@
               <div class="activity-details">
                 <h3>{{ sighting.species or "Unidentified bird" }}</h3>
                 <p>{{ sighting.notes or "A new moment added to your journal." }}</p>
-                <time datetime="{{ sighting.observed_at.isoformat() }}">{{ sighting.observed_at.strftime("%b %d, %Y · %I:%M %p") }}</time>
+                <time datetime="{{ sighting.observed_at.isoformat() }}">
+                  {{ sighting.observed_at.strftime("%b %d, %Y") }}
+                  {% if sighting.observed_at.strftime("%H:%M") != "00:00" %}· {{ sighting.observed_at.strftime("%I:%M %p") }}{% endif %}
+                </time>
                 {% if sighting.audio_filename %}
                   <audio
                     class="activity-audio"
@@ -190,7 +193,7 @@
     <section class="dashboard-panel log-panel" aria-labelledby="log-title">
       <p class="panel-eyebrow">A MOMENT WORTH KEEPING</p>
       <h2 id="log-title">Log a sighting</h2>
-      <p class="log-intro">Saw a visitor? Add it to your personal bird journal.</p>
+      <p class="log-intro">Record the bird and the date you saw it in your personal journal.</p>
 
       <form method="post" action="{{ url_for('add_sighting') }}" enctype="multipart/form-data" novalidate>
         {{ form.hidden_tag() }}
@@ -199,6 +202,13 @@
           {{ form.species(class_="text-input", placeholder="e.g. Northern cardinal", autocomplete="off", aria_describedby="species-error") }}
           {% if form.species.errors %}
             <p class="field-error" id="species-error">{{ form.species.errors[0] }}</p>
+          {% endif %}
+        </div>
+        <div class="field">
+          {{ form.observed_on.label }}
+          {{ form.observed_on(class_="text-input", required=true, aria_describedby="observed-on-error") }}
+          {% if form.observed_on.errors %}
+            <p class="field-error" id="observed-on-error">{{ form.observed_on.errors[0] }}</p>
           {% endif %}
         </div>
         <div class="field">
