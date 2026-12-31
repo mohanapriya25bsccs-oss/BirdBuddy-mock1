@@ -46,7 +46,17 @@ If upgrading a database created by an earlier version, run
 `flask --app app init-db` once before starting the server; it adds the name
 and password-reset nonce columns, the sighting photo and identification-result
 columns, the notifications table, and uses each existing email's local part as
-a starting display name.
+a starting display name. It also upgrades legacy sighting and favorite
+user-ownership relationships. The migration copies existing rows in a
+transaction; if it finds orphaned references or unsupported extra columns, it
+stops instead of deleting or silently discarding data.
+
+The `sighting` history and `bird_favorite` tables reference their owning user,
+and the ORM exposes those user relationships. `bird_profile` is a shared cache
+of optional bird details, so sightings and favorites do not require a cached
+profile to exist. The Life List is computed from each user's sightings rather
+than stored as a second table, keeping first-seen dates and counts in sync when
+sightings change.
 
 The public homepage is available at <http://127.0.0.1:5000/>.
 

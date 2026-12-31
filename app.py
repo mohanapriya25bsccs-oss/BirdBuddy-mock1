@@ -36,8 +36,9 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_wtf import CSRFProtect, FlaskForm
 from PIL import Image, ImageOps, UnidentifiedImageError
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from sqlalchemy import Float, Text, func, inspect, or_, select, text, update
+from sqlalchemy import Float, MetaData, Text, event, func, inspect, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.schema import CreateTable
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.exceptions import RequestEntityTooLarge
 from wtforms import DateField, FileField, FloatField, PasswordField, StringField, SubmitField, TextAreaField
@@ -91,11 +92,15 @@ class User(UserMixin, db.Model):
     password_hash = db.Column(db.String(256), nullable=False)
     password_reset_nonce = db.Column(db.String(64), nullable=False, default=lambda: secrets.token_urlsafe(32))
     created_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    sightings = db.relationship("Sighting", back_populates="user")
+    bird_favorites = db.relationship("BirdFavorite", back_populates="user")
+    notifications = db.relationship("AppNotification", back_populates="user")
 
 
 class Sighting(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    user = db.relationship("User", back_populates="sightings")
     species = db.Column(db.String(100))
     notes = db.Column(db.String(500), nullable=False, default="")
     photo_filename = db.Column(db.String(40))
@@ -138,6 +143,7 @@ class BirdProfile(db.Model):
 class BirdFavorite(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
     species_key = db.Column(db.String(100), primary_key=True)
+    user = db.relationship("User", back_populates="bird_favorites")
     common_name = db.Column(db.String(100), nullable=False)
     added_at = db.Column(
         db.DateTime(timezone=True),
@@ -149,6 +155,7 @@ class BirdFavorite(db.Model):
 class AppNotification(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    user = db.relationship("User", back_populates="notifications")
     kind = db.Column(db.String(24), nullable=False, index=True)
     title = db.Column(db.String(120), nullable=False)
     body = db.Column(Text, nullable=False)
@@ -1235,6 +1242,131 @@ def load_user(user_id):
         return None
 
 
+def _enable_sqlite_foreign_keys(connection, _connection_record):
+    cursor = connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
+def _ensure_sqlite_foreign_key(model, column_name, referred_table, referred_column):
+    engine = db.engine
+    if engine.dialect.name != "sqlite":
+        return
+
+    table_name = model.__tablename__
+    inspector = inspect(engine)
+    foreign_keys = inspector.get_foreign_keys(table_name)
+    matching_foreign_key = any(
+        foreign_key["constrained_columns"] == [column_name]
+        and foreign_key["referred_table"] == referred_table
+        and foreign_key["referred_columns"] == [referred_column]
+        for foreign_key in foreign_keys
+    )
+    preparer = engine.dialect.identifier_preparer
+    quoted_table = preparer.quote(table_name)
+    with engine.connect() as connection:
+        violations = connection.exec_driver_sql(
+            f"PRAGMA foreign_key_check({quoted_table})"
+        ).all()
+    if violations:
+        raise click.ClickException(
+            f"Cannot upgrade {table_name}: existing rows violate a foreign key. "
+            "The database was left unchanged."
+        )
+    if matching_foreign_key:
+        return
+    if foreign_keys:
+        raise click.ClickException(
+            f"Cannot upgrade {table_name}: it has an unexpected foreign-key "
+            "relationship. The database was left unchanged."
+        )
+
+    actual_columns = {column["name"] for column in inspector.get_columns(table_name)}
+    expected_columns = {column.name for column in model.__table__.columns}
+    if actual_columns != expected_columns:
+        raise click.ClickException(
+            f"Cannot upgrade {table_name}: its columns differ from the supported "
+            "schema. The database was left unchanged."
+        )
+    actual_primary_key = inspector.get_pk_constraint(table_name)["constrained_columns"]
+    expected_primary_key = [
+        column.name for column in model.__table__.primary_key.columns
+    ]
+    if actual_primary_key != expected_primary_key:
+        raise click.ClickException(
+            f"Cannot upgrade {table_name}: its primary key differs from the "
+            "supported schema. The database was left unchanged."
+        )
+
+    temporary_name = f"{table_name}_relationship_upgrade"
+    quoted_temporary = preparer.quote(temporary_name)
+    with engine.begin() as connection:
+        local_column = preparer.quote(column_name)
+        remote_table = preparer.quote(referred_table)
+        remote_column = preparer.quote(referred_column)
+        orphan_count = connection.exec_driver_sql(
+            f"SELECT count(*) FROM {quoted_table} AS source "
+            f"LEFT JOIN {remote_table} AS target "
+            f"ON source.{local_column} = target.{remote_column} "
+            f"WHERE source.{local_column} IS NOT NULL "
+            f"AND target.{remote_column} IS NULL"
+        ).scalar_one()
+        if orphan_count:
+            raise click.ClickException(
+                f"Cannot upgrade {table_name}: {orphan_count} existing row(s) "
+                f"reference a missing {referred_table} record. Repair those "
+                "references first; no rows were deleted."
+            )
+
+        schema_objects = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_master "
+            "WHERE tbl_name = ? AND type IN ('index', 'trigger') "
+            "AND sql IS NOT NULL",
+            (table_name,),
+        ).scalars().all()
+        row_count = connection.exec_driver_sql(
+            f"SELECT count(*) FROM {quoted_table}"
+        ).scalar_one()
+        migration_metadata = MetaData()
+        db.metadata.tables[referred_table].to_metadata(migration_metadata)
+        migrated_table = model.__table__.to_metadata(
+            migration_metadata,
+            name=temporary_name,
+        )
+        create_statement = CreateTable(migrated_table).compile(
+            dialect=connection.dialect
+        )
+        connection.exec_driver_sql(str(create_statement))
+        column_names = [
+            preparer.quote(column.name) for column in model.__table__.columns
+        ]
+        column_list = ", ".join(column_names)
+        connection.exec_driver_sql(
+            f"INSERT INTO {quoted_temporary} ({column_list}) "
+            f"SELECT {column_list} FROM {quoted_table}"
+        )
+        connection.exec_driver_sql(f"DROP TABLE {quoted_table}")
+        connection.exec_driver_sql(
+            f"ALTER TABLE {quoted_temporary} RENAME TO {quoted_table}"
+        )
+        for statement in schema_objects:
+            connection.exec_driver_sql(statement)
+        for index in model.__table__.indexes:
+            index.create(bind=connection, checkfirst=True)
+
+        migrated_count = connection.exec_driver_sql(
+            f"SELECT count(*) FROM {quoted_table}"
+        ).scalar_one()
+        violations = connection.exec_driver_sql(
+            f"PRAGMA foreign_key_check({quoted_table})"
+        ).all()
+        if migrated_count != row_count or violations:
+            raise click.ClickException(
+                f"Cannot verify the {table_name} upgrade. The database "
+                "transaction was rolled back."
+            )
+
+
 def create_app(test_config=None):
     app = Flask(__name__, instance_relative_config=True)
     app.config.from_mapping(
@@ -1279,6 +1411,9 @@ def create_app(test_config=None):
 
     os.makedirs(app.instance_path, exist_ok=True)
     db.init_app(app)
+    with app.app_context():
+        if db.engine.dialect.name == "sqlite":
+            event.listen(db.engine, "connect", _enable_sqlite_foreign_keys)
     csrf.init_app(app)
     login_manager.init_app(app)
 
@@ -2290,7 +2425,7 @@ def create_app(test_config=None):
 
     @app.cli.command("init-db")
     def init_db():
-        """Create tables and upgrade user and sighting tables."""
+        """Create tables and safely upgrade legacy user and sighting tables."""
         db.create_all()
         user_columns = {column["name"] for column in inspect(db.engine).get_columns(User.__tablename__)}
         if "name" not in user_columns:
@@ -2340,6 +2475,8 @@ def create_app(test_config=None):
                             f'ALTER TABLE "sighting" ADD COLUMN "{column_name}" {column_type}'
                         )
                     )
+        _ensure_sqlite_foreign_key(Sighting, "user_id", "user", "id")
+        _ensure_sqlite_foreign_key(BirdFavorite, "user_id", "user", "id")
         click.echo("Database tables created or updated.")
 
     @app.cli.command("create-user")

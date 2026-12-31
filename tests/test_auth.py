@@ -242,6 +242,62 @@ def test_init_db_adds_name_to_an_existing_user_table(app):
         assert sighting.longitude is None
         assert sighting.confidence_score is None
         assert sighting.scientific_name is None
+        assert sighting.user.email == "legacy@example.com"
+        assert db.session.get(User, 1).sightings == [sighting]
+        foreign_keys = birdbuddy_app.inspect(db.engine).get_foreign_keys("sighting")
+        assert any(
+            foreign_key["constrained_columns"] == ["user_id"]
+            and foreign_key["referred_table"] == "user"
+            and foreign_key["referred_columns"] == ["id"]
+            for foreign_key in foreign_keys
+        )
+        with db.engine.connect() as connection:
+            assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+
+
+def test_init_db_preserves_orphan_sightings_and_refuses_unsafe_upgrade(app):
+    with app.app_context():
+        db.drop_all()
+        connection = db.engine.raw_connection()
+        try:
+            connection.execute("PRAGMA foreign_keys=OFF")
+            connection.execute(
+                'CREATE TABLE "user" ('
+                "id INTEGER PRIMARY KEY, "
+                "email VARCHAR(254) NOT NULL UNIQUE, "
+                "password_hash VARCHAR(256) NOT NULL, "
+                "created_at DATETIME NOT NULL)"
+            )
+            connection.execute(
+                'INSERT INTO "user" (id, email, password_hash, created_at) '
+                "VALUES (1, 'legacy@example.com', 'old-hash', '2026-01-01 00:00:00')"
+            )
+            connection.execute(
+                'CREATE TABLE "sighting" ('
+                "id INTEGER PRIMARY KEY, "
+                "user_id INTEGER NOT NULL, "
+                "species VARCHAR(100), "
+                "notes VARCHAR(500) NOT NULL, "
+                "observed_at DATETIME NOT NULL)"
+            )
+            connection.execute(
+                'INSERT INTO "sighting" (id, user_id, species, notes, observed_at) '
+                "VALUES (5, 999, 'Robin', '', '2026-01-01 00:00:00')"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+    result = app.test_cli_runner().invoke(args=["init-db"])
+
+    assert result.exit_code != 0
+    assert "reference a missing user record" in result.output
+    with app.app_context():
+        row = db.session.execute(
+            db.select(Sighting.id, Sighting.user_id, Sighting.species)
+        ).one()
+        assert row == (5, 999, "Robin")
+        assert not birdbuddy_app.inspect(db.engine).get_foreign_keys("sighting")
 
 
 def test_forgot_password_sends_link_without_revealing_account_existence(client, app, monkeypatch):
@@ -445,6 +501,35 @@ def test_sighting_creates_a_private_birdwatching_notification(client, app):
         assert notifications[0].kind == "birdwatching"
         assert notifications[0].body == "American Robin sighting saved to your journal."
         assert notifications[0].dedupe_key == "birdwatching:sighting:1"
+
+
+def test_favorites_are_related_to_their_owner_and_sqlite_enforces_the_foreign_key(app):
+    with app.app_context():
+        user = db.session.get(User, 1)
+        favorite = BirdFavorite(
+            user_id=user.id,
+            species_key="american robin",
+            common_name="American Robin",
+        )
+        db.session.add(favorite)
+        db.session.commit()
+
+        assert user.bird_favorites == [favorite]
+        assert favorite.user is user
+
+        db.session.add(
+            BirdFavorite(
+                user_id=999,
+                species_key="invalid owner bird",
+                common_name="Invalid Owner Bird",
+            )
+        )
+        with pytest.raises(birdbuddy_app.IntegrityError):
+            db.session.commit()
+        db.session.rollback()
+        assert db.session.scalar(
+            db.select(db.func.count(BirdFavorite.species_key))
+        ) == 1
 
 
 def test_notifications_are_private_and_mark_read_is_idempotent(client, app):
