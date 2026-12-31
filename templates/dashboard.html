@@ -154,6 +154,25 @@
                     src="{{ url_for('sighting_audio', sighting_id=sighting.id) }}"
                     aria-label="Play saved bird sound"
                   ></audio>
+                  {% set audio_result = audio_results.get(sighting.id) %}
+                  {% if audio_result.status == "failed" %}
+                    <p class="audio-identification-message" role="status">BirdNET could not analyze this recording. It is saved for playback; upload a supported recording to try again.</p>
+                  {% elif audio_result.status == "invalid" %}
+                    <p class="audio-identification-message" role="status">The saved BirdNET results could not be read.</p>
+                  {% elif audio_result.detections %}
+                    <ul class="audio-detection-list" aria-label="BirdNET detections">
+                      {% for detection in audio_result.detections %}
+                        <li{% if detection.is_favorite %} class="audio-detection-favorite"{% endif %}>
+                          <strong>{{ detection.common_name }}</strong>
+                          <i>{{ detection.scientific_name }}</i>
+                          <span>BirdNET score: {{ "%.3f"|format(detection.score) }} (not a probability)</span>
+                          {% if detection.is_favorite %}<span class="favorite-match">Your favorite</span>{% endif %}
+                        </li>
+                      {% endfor %}
+                    </ul>
+                  {% else %}
+                    <p class="audio-identification-message" role="status">BirdNET analyzed this recording but found no bird detections.</p>
+                  {% endif %}
                 {% endif %}
               </div>
             </li>
@@ -228,12 +247,12 @@
         >
           <div class="photo-upload-heading">
             <span>Bird sound <span class="optional-label">(optional)</span></span>
-            <span class="photo-limit">Up to 30 seconds · 10 MB maximum</span>
+            <span class="photo-limit">Up to 30 seconds · 10 MB maximum · WAV, MP3, OGG, FLAC or AIFF</span>
           </div>
           <div class="audio-controls">
             <label class="photo-picker">
               <span>Choose an audio file</span>
-              {{ form.gallery_audio(class_="photo-input-visually-hidden", accept="audio/wav,audio/mpeg,audio/ogg,audio/mp4,audio/aac,audio/flac,audio/webm,.wav,.mp3,.ogg,.oga,.m4a,.aac,.flac,.webm", data_audio_input="upload") }}
+              {{ form.gallery_audio(class_="photo-input-visually-hidden", accept="audio/wav,audio/mpeg,audio/ogg,audio/flac,audio/aiff,.wav,.mp3,.ogg,.oga,.flac,.aiff,.aif", data_audio_input="upload") }}
             </label>
             <button class="photo-picker audio-record-button" type="button" data-audio-record>
               Record a sound
@@ -261,7 +280,7 @@
             <button type="button" class="photo-remove" data-audio-clear>Remove</button>
           </div>
         </div>
-        <p class="log-hint">Add a photo for an AI species suggestion. Bird sounds are saved for playback but are not analyzed yet. Any species you enter is kept.</p>
+        <p class="log-hint">BirdNET analyzes supported recordings locally and shows its scores, which are not probabilities. You can favorite birds in your library; matching detections are highlighted. Any species you enter is kept.</p>
         {{ form.submit(class_="submit-button") }}
       </form>
     </section>

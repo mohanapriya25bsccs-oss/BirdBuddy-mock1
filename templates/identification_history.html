@@ -17,9 +17,9 @@
   </header>
 
   <section class="dashboard-welcome">
-    <p class="dashboard-kicker">YOUR SAVED PHOTO RESULTS</p>
+    <p class="dashboard-kicker">YOUR SAVED PHOTO AND AUDIO RESULTS</p>
     <h1>Identification<br><span>history.</span></h1>
-    <p>Review the photos and results you’ve saved. Each entry belongs to your account.</p>
+    <p>Review saved photos, bird sounds and identification results. Each entry belongs to your account.</p>
   </section>
 
   {% with messages = get_flashed_messages(with_categories=true) %}
@@ -31,20 +31,24 @@
   {% endwith %}
 
   {% if results %}
-    <section class="identification-history-list" aria-label="Saved photo identification results">
+    <section class="identification-history-list" aria-label="Saved photo and audio identification results">
       {% for result in results %}
         <article class="identification-history-item">
-          <img
-            class="identification-history-photo"
-            src="{{ url_for('sighting_photo', sighting_id=result.id) }}"
-            alt="Saved photo{% if result.identification_label %} identified as {{ result.identification_label }}{% endif %}"
-            loading="lazy"
-          >
+          {% if result.photo_filename %}
+            <img
+              class="identification-history-photo"
+              src="{{ url_for('sighting_photo', sighting_id=result.id) }}"
+              alt="Saved photo{% if result.identification_label %} identified as {{ result.identification_label }}{% endif %}"
+              loading="lazy"
+            >
+          {% else %}
+            <span class="activity-mark history-audio-mark" aria-hidden="true">♫</span>
+          {% endif %}
           <div class="identification-history-copy">
             <time datetime="{{ result.observed_at.isoformat() }}">
               {{ result.observed_at.strftime("%b %d, %Y · %I:%M %p") }}
             </time>
-            {% if result.identification_label %}
+            {% if result.photo_filename and result.identification_label %}
               <h2>{{ result.identification_label }}</h2>
               {% if result.scientific_name %}
                 <p>Scientific name: <i>{{ result.scientific_name }}</i></p>
@@ -66,11 +70,40 @@
               {% if result.wikidata_url %}
                 <p><a href="{{ result.wikidata_url }}" target="_blank" rel="noopener noreferrer">Wikidata source</a></p>
               {% endif %}
-            {% else %}
+            {% elif result.photo_filename %}
               <h2>No AI identification returned</h2>
               <p>This photo was saved, but BirdBuddy did not return an identification result.</p>
               {% if result.species %}
                 <p>Species recorded: {{ result.species }}</p>
+              {% endif %}
+            {% endif %}
+            {% if result.audio_filename %}
+              <h2>Bird sound identification</h2>
+              <audio
+                class="activity-audio"
+                controls
+                preload="none"
+                src="{{ url_for('sighting_audio', sighting_id=result.id) }}"
+                aria-label="Play saved bird sound"
+              ></audio>
+              {% set audio_result = audio_results.get(result.id) %}
+              {% if audio_result.status == "failed" %}
+                <p class="audio-identification-message" role="status">BirdNET could not analyze this recording. It is saved for playback; upload a supported recording to try again.</p>
+              {% elif audio_result.status == "invalid" %}
+                <p class="audio-identification-message" role="status">The saved BirdNET results could not be read.</p>
+              {% elif audio_result.detections %}
+                <ul class="audio-detection-list" aria-label="BirdNET detections">
+                  {% for detection in audio_result.detections %}
+                    <li{% if detection.is_favorite %} class="audio-detection-favorite"{% endif %}>
+                      <strong>{{ detection.common_name }}</strong>
+                      <i>{{ detection.scientific_name }}</i>
+                      <span>BirdNET score: {{ "%.3f"|format(detection.score) }} (not a probability)</span>
+                      {% if detection.is_favorite %}<span class="favorite-match">Your favorite</span>{% endif %}
+                    </li>
+                  {% endfor %}
+                </ul>
+              {% else %}
+                <p class="audio-identification-message" role="status">BirdNET analyzed this recording but found no bird detections.</p>
               {% endif %}
             {% endif %}
             {% if result.notes %}
@@ -81,7 +114,7 @@
             class="history-delete-form"
             method="post"
             action="{{ url_for('delete_identification_history', sighting_id=result.id) }}"
-            data-confirm="Delete this saved photo result and its sighting? This cannot be undone."
+            data-confirm="Delete this saved photo/audio result and its sighting? This cannot be undone."
           >
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button class="history-delete-button" type="submit">Delete result</button>
@@ -91,8 +124,8 @@
     </section>
   {% else %}
     <section class="dashboard-panel bird-library-empty">
-      <h2>No photo results yet.</h2>
-      <p>Upload a bird photo with a sighting to save an identification result here.</p>
+      <h2>No photo or audio results yet.</h2>
+      <p>Upload a bird photo or audio recording with a sighting to save an identification result here.</p>
       <a class="submit-button" href="{{ url_for('dashboard') }}">Back to your space</a>
     </section>
   {% endif %}

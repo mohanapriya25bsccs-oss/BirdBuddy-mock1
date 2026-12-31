@@ -364,9 +364,13 @@ a { color: inherit; }
 .bird-library-search .submit-button { width: auto; flex: 0 0 auto; padding: 12px 18px; }
 .bird-library-clear-search { padding: 12px 4px; color: #315f43; font-size: 12px; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
 .bird-library-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 13px; }
-.bird-library-card { display: flex; min-width: 0; align-items: center; gap: 12px; padding: 17px; border: 1px solid #e8ebe4; border-radius: 15px; background: var(--white); color: inherit; text-decoration: none; transition: border-color 150ms ease, transform 150ms ease; }
+.bird-library-card { display: grid; min-width: 0; gap: 12px; padding: 17px; border: 1px solid #e8ebe4; border-radius: 15px; background: var(--white); transition: border-color 150ms ease, transform 150ms ease; }
 .bird-library-card:hover { transform: translateY(-2px); border-color: #aabca7; }
-.bird-library-card:focus-visible { outline: 3px solid #9bb9a3; outline-offset: 2px; }
+.bird-library-card-link { display: flex; min-width: 0; align-items: center; gap: 12px; color: inherit; text-decoration: none; }
+.bird-library-card-link:focus-visible { outline: 3px solid #9bb9a3; outline-offset: 2px; }
+.favorite-toggle { padding: 7px 10px; border: 1px solid #dce5d8; border-radius: 999px; background: #f7f9f4; color: #315f43; cursor: pointer; font-size: 11px; font-weight: 700; }
+.favorite-toggle:hover { border-color: #9bb9a3; background: #edf2e9; }
+.bird-detail-favorite-form { margin-top: 14px; }
 .bird-library-mark { width: 38px; height: 38px; flex: 0 0 auto; border-radius: 12px; background: #edf2e9; }
 .bird-library-card-copy { display: grid; min-width: 0; gap: 4px; flex: 1; }
 .bird-library-card-copy strong { overflow-wrap: anywhere; color: var(--forest); font-size: 14px; }
@@ -378,6 +382,7 @@ a { color: inherit; }
 .identification-history-list { display: grid; gap: 14px; }
 .identification-history-item { display: grid; grid-template-columns: minmax(135px, .7fr) minmax(0, 1.3fr) auto; align-items: start; gap: 18px; padding: 17px; border: 1px solid #e8ebe4; border-radius: 15px; background: var(--white); }
 .identification-history-photo { width: 100%; aspect-ratio: 4 / 3; border-radius: 11px; background: #edf2e9; object-fit: cover; }
+.history-audio-mark { display: grid; min-height: 100px; place-items: center; font-size: 30px; }
 .identification-history-copy { min-width: 0; }
 .identification-history-copy h2 { margin: 0 0 8px; overflow-wrap: anywhere; color: var(--forest); font-family: "Manrope", sans-serif; font-size: 19px; }
 .identification-history-copy p { margin: 5px 0; overflow-wrap: anywhere; color: #647064; font-size: 12px; line-height: 1.6; }
@@ -454,6 +459,12 @@ a { color: inherit; }
 .audio-preview audio { width: min(100%, 260px); height: 38px; }
 .audio-preview .photo-preview-details { flex: 1 1 100px; }
 .activity-audio { display: block; width: min(100%, 300px); height: 38px; margin-top: 9px; }
+.audio-identification-message { margin: 8px 0 0; color: #687365; font-size: 11px; line-height: 1.5; }
+.audio-detection-list { display: grid; gap: 7px; margin: 10px 0 0; padding: 0; list-style: none; }
+.audio-detection-list li { display: grid; gap: 3px; padding: 9px 10px; border-radius: 10px; background: #f7f8f4; color: #596456; font-size: 11px; }
+.audio-detection-list li strong { color: var(--forest); font-size: 12px; }
+.audio-detection-list li.audio-detection-favorite { border: 1px solid #b8cdb8; background: #eff5ec; }
+.favorite-match { color: #315f43; font-size: 10px; font-weight: 800; text-transform: uppercase; }
 
 .home-page { overflow: hidden; background: var(--white); }
 .home-header { position: relative; z-index: 3; background: var(--cream); }

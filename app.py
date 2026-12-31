@@ -1,11 +1,13 @@
 import hmac
 import json
+import math
 import os
 import re
 import secrets
 import smtplib
 import ssl
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from io import BytesIO
 from datetime import datetime, timedelta, timezone
@@ -33,7 +35,7 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_wtf import CSRFProtect, FlaskForm
 from PIL import Image, ImageOps, UnidentifiedImageError
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from sqlalchemy import Float, Text, func, inspect, select, text, update
+from sqlalchemy import Float, Text, func, inspect, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -55,27 +57,25 @@ PHOTO_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
 MAX_AUDIO_SIZE = 10 * 1024 * 1024
 MAX_AUDIO_RECORDING_SECONDS = 30
 AUDIO_EXTENSIONS = {
-    ".aac": "aac",
+    ".aif": "aiff",
+    ".aiff": "aiff",
     ".flac": "flac",
-    ".m4a": "m4a",
     ".mp3": "mp3",
     ".oga": "ogg",
     ".ogg": "ogg",
     ".wav": "wav",
-    ".webm": "webm",
 }
 AUDIO_MIME_TYPES = {
-    ".aac": "audio/aac",
+    ".aiff": "audio/aiff",
     ".flac": "audio/flac",
-    ".m4a": "audio/mp4",
     ".mp3": "audio/mpeg",
     ".ogg": "audio/ogg",
     ".wav": "audio/wav",
-    ".webm": "audio/webm",
 }
 BIRD_MODEL_ID = "dennisjooo/Birds-Classifier-EfficientNetB2"
 BIRD_MODEL_REVISION = "4748f6dd9363f45dd2b3ddeb3d5714f54932f7e9"
 LOW_CONFIDENCE_THRESHOLD = 0.6
+_BIRDNET_AUDIO_EXECUTOR = ThreadPoolExecutor(max_workers=1)
 
 
 class User(UserMixin, db.Model):
@@ -95,6 +95,7 @@ class Sighting(db.Model):
     photo_filename = db.Column(db.String(40))
     audio_filename = db.Column(db.String(40))
     identification_label = db.Column(db.String(100))
+    audio_detections = db.Column(Text)
     confidence_score = db.Column(Float)
     scientific_name = db.Column(db.String(200))
     wikipedia_description = db.Column(Text)
@@ -120,6 +121,17 @@ class BirdProfile(db.Model):
     wikipedia_url = db.Column(db.String(1000))
     wikidata_url = db.Column(db.String(1000))
     updated_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+class BirdFavorite(db.Model):
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    species_key = db.Column(db.String(100), primary_key=True)
+    common_name = db.Column(db.String(100), nullable=False)
+    added_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
@@ -225,6 +237,10 @@ class InvalidAudioError(ValueError):
     pass
 
 
+class BirdAudioIdentificationError(RuntimeError):
+    pass
+
+
 class BirdIdentificationError(RuntimeError):
     pass
 
@@ -275,14 +291,18 @@ def _process_sighting_audio(upload):
     storage_extension = AUDIO_EXTENSIONS.get(extension)
     if storage_extension is None:
         raise InvalidAudioError(
-            "Choose a WAV, MP3, OGG, M4A, AAC, FLAC, or WebM audio file."
+            "Choose a WAV, MP3, OGG, FLAC, or AIFF audio file."
         )
 
     valid_signature = (
         (extension == ".wav" and raw_audio.startswith(b"RIFF") and raw_audio[8:12] == b"WAVE")
         or (extension in {".ogg", ".oga"} and raw_audio.startswith(b"OggS"))
-        or (extension == ".webm" and raw_audio.startswith(b"\x1a\x45\xdf\xa3"))
-        or (extension in {".m4a"} and len(raw_audio) > 8 and raw_audio[4:8] == b"ftyp")
+        or (
+            extension in {".aif", ".aiff"}
+            and len(raw_audio) > 12
+            and raw_audio[:4] == b"FORM"
+            and raw_audio[8:12] in {b"AIFF", b"AIFC"}
+        )
         or (extension == ".flac" and raw_audio.startswith(b"fLaC"))
         or (
             extension == ".mp3"
@@ -295,16 +315,128 @@ def _process_sighting_audio(upload):
                 )
             )
         )
-        or (
-            extension == ".aac"
-            and len(raw_audio) > 1
-            and raw_audio[0] == 0xFF
-            and raw_audio[1] & 0xF6 == 0xF0
-        )
     )
     if not valid_signature:
         raise InvalidAudioError("That file is not a valid supported audio recording.")
     return raw_audio, storage_extension
+
+
+@lru_cache(maxsize=1)
+def _load_bird_audio_model():
+    try:
+        import birdnet
+
+        return birdnet.load("acoustic", "3.0", "onnx")
+    except (ImportError, OSError, RuntimeError, ValueError) as error:
+        raise BirdAudioIdentificationError(
+            "BirdNET could not load its audio model. Please try again later."
+        ) from error
+
+
+def _run_birdnet_audio_prediction(audio_path):
+    try:
+        model = _load_bird_audio_model()
+        prediction = model.predict(
+            audio_path,
+            n_producers=1,
+            n_workers=1,
+            top_k=None,
+        )
+        if len(prediction.unprocessable_inputs) > 0:
+            raise BirdAudioIdentificationError(
+                "BirdNET could not read this recording. Try a WAV, MP3, OGG, or FLAC file."
+            )
+        records = prediction.to_dataframe().to_dict(orient="records")
+    except BirdAudioIdentificationError:
+        raise
+    except (OSError, RuntimeError, TypeError, ValueError) as error:
+        raise BirdAudioIdentificationError(
+            "BirdNET could not analyze this recording. Please try another audio file."
+        ) from error
+
+    best_by_species = {}
+    for record in records:
+        if not isinstance(record, dict):
+            raise BirdAudioIdentificationError("BirdNET returned invalid detection data.")
+        label = record.get("species_name")
+        if not isinstance(label, str):
+            raise BirdAudioIdentificationError("BirdNET returned an invalid species label.")
+        scientific_name, separator, common_name = label.partition("_")
+        if not separator or not scientific_name.strip() or not common_name.strip():
+            raise BirdAudioIdentificationError("BirdNET returned an invalid species label.")
+        try:
+            score = float(record["confidence"])
+            start_time = float(record["start_time"])
+            end_time = float(record["end_time"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise BirdAudioIdentificationError("BirdNET returned incomplete detection data.") from error
+        if (
+            not math.isfinite(score)
+            or not math.isfinite(start_time)
+            or not math.isfinite(end_time)
+            or not 0 <= score <= 1
+            or start_time < 0
+            or end_time < start_time
+        ):
+            raise BirdAudioIdentificationError("BirdNET returned invalid detection data.")
+
+        detection = {
+            "scientific_name": scientific_name.strip(),
+            "common_name": common_name.strip(),
+            "score": score,
+            "start_time": start_time,
+            "end_time": end_time,
+        }
+        species_key = _bird_species_key(scientific_name)
+        existing = best_by_species.get(species_key)
+        if existing is None or score > existing["score"]:
+            best_by_species[species_key] = detection
+    return sorted(
+        best_by_species.values(),
+        key=lambda detection: detection["score"],
+        reverse=True,
+    )
+
+
+def _identify_bird_audio(audio_path):
+    try:
+        return _BIRDNET_AUDIO_EXECUTOR.submit(
+            _run_birdnet_audio_prediction,
+            audio_path,
+        ).result()
+    except BirdAudioIdentificationError:
+        raise
+    except RuntimeError as error:
+        raise BirdAudioIdentificationError(
+            "BirdNET could not analyze this recording. Please try again later."
+        ) from error
+
+
+def _bird_species_key(species_name):
+    return " ".join(species_name.split()).casefold()
+
+
+def _audio_result_for_sighting(sighting, favorite_keys):
+    if not sighting.audio_filename:
+        return None
+    if sighting.audio_detections is None:
+        return {"status": "failed", "detections": []}
+    try:
+        detections = json.loads(sighting.audio_detections)
+    except (TypeError, ValueError):
+        current_app.logger.exception("Saved BirdNET detections could not be decoded.")
+        return {"status": "invalid", "detections": []}
+    if not isinstance(detections, list):
+        current_app.logger.error("Saved BirdNET detections were not a list.")
+        return {"status": "invalid", "detections": []}
+    for detection in detections:
+        if not isinstance(detection, dict) or not isinstance(detection.get("common_name"), str):
+            current_app.logger.error("Saved BirdNET detection had an invalid shape.")
+            return {"status": "invalid", "detections": []}
+        detection["is_favorite"] = (
+            _bird_species_key(detection["common_name"]) in favorite_keys
+        )
+    return {"status": "success", "detections": detections}
 
 
 @lru_cache(maxsize=1)
@@ -895,12 +1027,25 @@ def create_app(test_config=None):
             .order_by(Sighting.observed_at.desc(), Sighting.id.desc())
             .limit(1)
         )
+        favorite_keys = set(
+            db.session.scalars(
+                select(BirdFavorite.species_key).where(
+                    BirdFavorite.user_id == current_user.id
+                )
+            ).all()
+        )
+        audio_results = {
+            sighting.id: _audio_result_for_sighting(sighting, favorite_keys)
+            for sighting in recent_sightings
+            if sighting.audio_filename
+        }
         return render_template(
             "dashboard.html",
             form=form,
             total_sightings=total_sightings,
             identified_species=identified_species,
             recent_sightings=recent_sightings,
+            audio_results=audio_results,
             latest_photo_sighting=latest_photo_sighting,
             low_confidence_threshold=LOW_CONFIDENCE_THRESHOLD,
             max_audio_recording_seconds=MAX_AUDIO_RECORDING_SECONDS,
@@ -919,13 +1064,28 @@ def create_app(test_config=None):
             select(Sighting)
             .where(
                 Sighting.user_id == current_user.id,
-                Sighting.photo_filename.is_not(None),
+                or_(
+                    Sighting.photo_filename.is_not(None),
+                    Sighting.audio_filename.is_not(None),
+                ),
             )
             .order_by(Sighting.observed_at.desc(), Sighting.id.desc())
         ).all()
+        favorite_keys = set(
+            db.session.scalars(
+                select(BirdFavorite.species_key).where(
+                    BirdFavorite.user_id == current_user.id
+                )
+            ).all()
+        )
         return render_template(
             "identification_history.html",
             results=results,
+            audio_results={
+                result.id: _audio_result_for_sighting(result, favorite_keys)
+                for result in results
+                if result.audio_filename
+            },
             low_confidence_threshold=LOW_CONFIDENCE_THRESHOLD,
         )
 
@@ -936,7 +1096,10 @@ def create_app(test_config=None):
             select(Sighting).where(
                 Sighting.id == sighting_id,
                 Sighting.user_id == current_user.id,
-                Sighting.photo_filename.is_not(None),
+                or_(
+                    Sighting.photo_filename.is_not(None),
+                    Sighting.audio_filename.is_not(None),
+                ),
             )
         )
         if sighting is None:
@@ -966,7 +1129,7 @@ def create_app(test_config=None):
                 "warning",
             )
         else:
-            flash("The saved photo result was deleted.", "success")
+            flash("The saved identification result was deleted.", "success")
         return redirect(url_for("identification_history"))
 
     @app.get("/birds")
@@ -1015,6 +1178,13 @@ def create_app(test_config=None):
                     "warning",
                 )
             rows = db.session.execute(library_query).all()
+        favorite_keys = set(
+            db.session.scalars(
+                select(BirdFavorite.species_key).where(
+                    BirdFavorite.user_id == current_user.id
+                )
+            ).all()
+        )
         birds = []
         for row in rows:
             searchable_values = (
@@ -1034,6 +1204,7 @@ def create_app(test_config=None):
                     "species_key": row.species_key,
                     "common_name": row.common_name,
                     "sighting_count": row.sighting_count,
+                    "is_favorite": _bird_species_key(row.common_name) in favorite_keys,
                 }
             )
         return render_template(
@@ -1042,6 +1213,49 @@ def create_app(test_config=None):
             has_birds=has_birds,
             search_query=search_query,
         )
+
+    @app.post("/birds/<path:species_name>/favorite")
+    @login_required
+    def toggle_bird_favorite(species_name):
+        species_key = _bird_species_key(species_name.strip())
+        if not species_key or len(species_name.strip()) > 100:
+            abort(404)
+        common_name = db.session.scalar(
+            select(func.min(func.trim(Sighting.species))).where(
+                Sighting.user_id == current_user.id,
+                func.lower(func.trim(Sighting.species)) == species_key,
+            )
+        )
+        if common_name is None:
+            abort(404)
+
+        action = request.form.get("action")
+        if action not in {"add", "remove"}:
+            abort(400)
+        favorite = db.session.get(BirdFavorite, (current_user.id, species_key))
+        if action == "add" and favorite is None:
+            db.session.add(
+                BirdFavorite(
+                    user_id=current_user.id,
+                    species_key=species_key,
+                    common_name=common_name,
+                )
+            )
+            db.session.commit()
+            flash(f"{common_name} was added to your private favorites.", "success")
+        elif action == "remove" and favorite is not None:
+            db.session.delete(favorite)
+            db.session.commit()
+            flash(f"{common_name} was removed from your private favorites.", "success")
+
+        return_to = request.form.get("return_to")
+        if return_to == "detail":
+            return redirect(url_for("bird_detail", species_name=common_name))
+        if return_to == "dashboard":
+            return redirect(url_for("dashboard"))
+        if return_to == "history":
+            return redirect(url_for("identification_history"))
+        return redirect(url_for("bird_library"))
 
     @app.get("/birds/<path:species_name>")
     @login_required
@@ -1099,6 +1313,11 @@ def create_app(test_config=None):
             scientific_name=scientific_name,
             profile=profile,
             photo_sighting=photo_sighting,
+            is_favorite=db.session.get(
+                BirdFavorite,
+                (current_user.id, _bird_species_key(bird_sighting.species)),
+            )
+            is not None,
         )
 
     @app.post("/sightings")
@@ -1132,7 +1351,9 @@ def create_app(test_config=None):
             audio_extension = None
             identified_species = None
             confidence_score = None
+            audio_detections = None
             identification_error = None
+            audio_identification_error = None
             wikipedia_details = None
             wikipedia_error = None
             if photo_uploads:
@@ -1199,8 +1420,22 @@ def create_app(test_config=None):
                 flash("The photo or audio recording could not be saved. Please try again.", "error")
                 return render_dashboard(form), 500
 
+            if audio_filename:
+                try:
+                    audio_detections = _identify_bird_audio(audio_path)
+                except BirdAudioIdentificationError as error:
+                    audio_identification_error = error
+
             entered_species = (form.species.data or "").strip()
-            species = entered_species or identified_species
+            species = (
+                entered_species
+                or identified_species
+                or (
+                    audio_detections[0]["common_name"]
+                    if audio_detections
+                    else None
+                )
+            )
             notes = (form.notes.data or "").strip()
             db.session.add(
                 Sighting(
@@ -1210,6 +1445,11 @@ def create_app(test_config=None):
                     photo_filename=photo_filename,
                     audio_filename=audio_filename,
                     identification_label=identified_species,
+                    audio_detections=(
+                        json.dumps(audio_detections)
+                        if audio_detections is not None
+                        else None
+                    ),
                     confidence_score=confidence_score,
                     scientific_name=(
                         wikipedia_details["scientific_name"] if wikipedia_details else None
@@ -1249,11 +1489,31 @@ def create_app(test_config=None):
                 )
             elif audio_filename and not photo_filename:
                 flash(
-                    "Your bird sound recording has been saved. Audio identification isn't available yet.",
+                    "Your bird sound recording has been saved.",
                     "success",
                 )
             else:
                 flash("Your sighting has been saved.", "success")
+            if audio_identification_error:
+                current_app.logger.warning(
+                    "BirdNET audio identification failed: %s",
+                    audio_identification_error,
+                )
+                flash(
+                    "Your audio recording was saved, but BirdNET could not identify it. "
+                    f"{audio_identification_error}",
+                    "error",
+                )
+            elif audio_filename and audio_detections == []:
+                flash(
+                    "BirdNET analyzed your audio but found no bird detections.",
+                    "info",
+                )
+            elif audio_filename and audio_detections:
+                flash(
+                    f"BirdNET detected {len(audio_detections)} bird species in your audio.",
+                    "success",
+                )
             if wikipedia_error:
                 current_app.logger.warning("Wikipedia detail lookup failed: %s", wikipedia_error)
                 flash(str(wikipedia_error), "error")
@@ -1346,6 +1606,7 @@ def create_app(test_config=None):
             "photo_filename": "VARCHAR(40)",
             "audio_filename": "VARCHAR(40)",
             "identification_label": "VARCHAR(100)",
+            "audio_detections": "TEXT",
             "confidence_score": "FLOAT",
             "scientific_name": "VARCHAR(200)",
             "wikipedia_description": "TEXT",

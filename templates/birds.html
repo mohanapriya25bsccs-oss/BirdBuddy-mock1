@@ -53,16 +53,23 @@
   {% if birds %}
     <section class="bird-library-grid" aria-label="Birds in your library">
       {% for bird in birds %}
-        <a
-          class="bird-library-card"
-          href="{{ url_for('bird_detail', species_name=bird.species_key) }}"
-        >
-          <span class="bird-library-mark" aria-hidden="true"></span>
-          <span class="bird-library-card-copy">
-            <strong>{{ bird.common_name }}</strong>
-            <span>{{ bird.sighting_count }} {% if bird.sighting_count == 1 %}sighting{% else %}sightings{% endif %}</span>
-          </span>
-        </a>
+        <article class="bird-library-card">
+          <a class="bird-library-card-link" href="{{ url_for('bird_detail', species_name=bird.species_key) }}">
+            <span class="bird-library-mark" aria-hidden="true"></span>
+            <span class="bird-library-card-copy">
+              <strong>{{ bird.common_name }}</strong>
+              <span>{{ bird.sighting_count }} {% if bird.sighting_count == 1 %}sighting{% else %}sightings{% endif %}</span>
+            </span>
+          </a>
+          <form method="post" action="{{ url_for('toggle_bird_favorite', species_name=bird.species_key) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="action" value="{{ 'remove' if bird.is_favorite else 'add' }}">
+            <input type="hidden" name="return_to" value="library">
+            <button class="favorite-toggle" type="submit" aria-pressed="{{ 'true' if bird.is_favorite else 'false' }}">
+              {{ "★ Favorite" if bird.is_favorite else "☆ Add favorite" }}
+            </button>
+          </form>
+        </article>
       {% endfor %}
     </section>
   {% elif search_query %}

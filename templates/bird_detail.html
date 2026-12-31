@@ -41,6 +41,14 @@
         Scientific name:
         {% if scientific_name %}<i>{{ scientific_name }}</i>{% else %}Not available{% endif %}
       </p>
+      <form class="bird-detail-favorite-form" method="post" action="{{ url_for('toggle_bird_favorite', species_name=common_name) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="{{ 'remove' if is_favorite else 'add' }}">
+        <input type="hidden" name="return_to" value="detail">
+        <button class="favorite-toggle" type="submit" aria-pressed="{{ 'true' if is_favorite else 'false' }}">
+          {{ "★ Remove from favorites" if is_favorite else "☆ Add to favorites" }}
+        </button>
+      </form>
       {% if profile and profile.description %}
         <p class="bird-detail-description">{{ profile.description }}</p>
       {% endif %}

@@ -116,15 +116,20 @@ if (audioRecorder) {
   const audioSize = audioRecorder.querySelector("[data-audio-size]");
   const maxSeconds = Number(audioRecorder.dataset.maxSeconds);
   const maxBytes = Number(audioRecorder.dataset.maxBytes);
-  const allowedExtension = /\.(aac|flac|m4a|mp3|oga|ogg|wav|webm)$/i;
+  const allowedExtension = /\.(aif|aiff|flac|mp3|oga|ogg|wav)$/i;
   let previewUrl = null;
-  let mediaRecorder = null;
+  let audioContext = null;
+  let microphoneSource = null;
+  let sampleProcessor = null;
+  let mutedOutput = null;
   let microphoneStream = null;
-  let recordingChunks = [];
+  let recordingSamples = [];
+  let totalSamples = 0;
   let recordingTimer = null;
   let recordingStopTimer = null;
   let recordingStartedAt = 0;
   let recordingFailed = false;
+  let isRecording = false;
 
   const formatTime = (seconds) => {
     const minutes = Math.floor(seconds / 60);
@@ -172,10 +177,96 @@ if (audioRecorder) {
     }
   };
 
+  const encodeWav = (samples, sampleRate, sampleCount) => {
+    const buffer = new ArrayBuffer(44 + sampleCount * 2);
+    const view = new DataView(buffer);
+    const writeText = (offset, text) => {
+      for (let index = 0; index < text.length; index += 1) {
+        view.setUint8(offset + index, text.charCodeAt(index));
+      }
+    };
+    writeText(0, "RIFF");
+    view.setUint32(4, 36 + sampleCount * 2, true);
+    writeText(8, "WAVE");
+    writeText(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeText(36, "data");
+    view.setUint32(40, sampleCount * 2, true);
+    let offset = 44;
+    samples.forEach((chunk) => {
+      chunk.forEach((value) => {
+        const clamped = Math.max(-1, Math.min(1, value));
+        view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+        offset += 2;
+      });
+    });
+    return new Blob([buffer], { type: "audio/wav" });
+  };
+
   const stopRecording = () => {
-    if (mediaRecorder && mediaRecorder.state !== "inactive") {
-      mediaRecorder.stop();
+    if (!isRecording) return;
+    isRecording = false;
+    if (recordingTimer) {
+      window.clearInterval(recordingTimer);
+      recordingTimer = null;
     }
+    if (recordingStopTimer) {
+      window.clearTimeout(recordingStopTimer);
+      recordingStopTimer = null;
+    }
+    if (sampleProcessor) {
+      sampleProcessor.onaudioprocess = null;
+      sampleProcessor.disconnect();
+      sampleProcessor = null;
+    }
+    if (microphoneSource) {
+      microphoneSource.disconnect();
+      microphoneSource = null;
+    }
+    if (mutedOutput) {
+      mutedOutput.disconnect();
+      mutedOutput = null;
+    }
+    releaseMicrophone();
+    const sampleRate = audioContext ? audioContext.sampleRate : 0;
+    if (audioContext) {
+      audioContext.close().catch(() => {});
+      audioContext = null;
+    }
+    recordButton.hidden = false;
+    recordButton.disabled = false;
+    stopButton.hidden = true;
+    audioTimer.hidden = true;
+    if (recordingFailed || !totalSamples || !sampleRate) {
+      if (!recordingFailed) setError("No sound was recorded. Please try again.");
+      audioStatus.textContent = "Recording not saved.";
+      return;
+    }
+
+    const blob = encodeWav(recordingSamples, sampleRate, totalSamples);
+    if (blob.size > maxBytes) {
+      setError("Audio must be 10 MB or smaller. Please record a shorter sound.");
+      audioStatus.textContent = "Recording not saved.";
+      return;
+    }
+    const recordedFile = new File([blob], `bird-recording-${Date.now()}.wav`, { type: "audio/wav" });
+    try {
+      const transfer = new DataTransfer();
+      transfer.items.add(recordedFile);
+      recordedInput.files = transfer.files;
+    } catch (_error) {
+      setError("This browser could not attach the recording. Please choose an audio file instead.");
+      audioStatus.textContent = "Recording not saved.";
+      return;
+    }
+    showPreview(recordedFile);
+    audioStatus.textContent = "Recording ready to save. Use playback to check it first.";
   };
 
   uploadInput.addEventListener("change", () => {
@@ -187,7 +278,7 @@ if (audioRecorder) {
     setError("");
     if (!allowedExtension.test(file.name)) {
       clearAudioInputs();
-      setError("Choose a supported audio file.");
+      setError("Choose a WAV, MP3, OGG, FLAC or AIFF audio file.");
       return;
     }
     if (file.size > maxBytes) {
@@ -235,20 +326,14 @@ if (audioRecorder) {
     return "The microphone could not be started. Check browser permissions or choose an audio file.";
   };
 
-  const fileExtensionForType = (type) => {
-    if (type.includes("ogg")) return "ogg";
-    if (type.includes("mp4")) return "m4a";
-    if (type.includes("aac")) return "aac";
-    return "webm";
-  };
-
   recordButton.addEventListener("click", async () => {
     setError("");
     if (!window.isSecureContext && !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname)) {
       setError("Microphone recording requires a secure connection (HTTPS). You can still upload an audio file.");
       return;
     }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+    const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !AudioContextConstructor) {
       setError("This browser does not support microphone recording. You can still upload an audio file.");
       return;
     }
@@ -258,65 +343,25 @@ if (audioRecorder) {
     audioStatus.textContent = "Waiting for microphone permission…";
     try {
       microphoneStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const preferredTypes = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"];
-      const supportedType = typeof MediaRecorder.isTypeSupported === "function"
-        ? preferredTypes.find((type) => MediaRecorder.isTypeSupported(type))
-        : "";
-      mediaRecorder = supportedType
-        ? new MediaRecorder(microphoneStream, { mimeType: supportedType })
-        : new MediaRecorder(microphoneStream);
-      recordingChunks = [];
+      audioContext = new AudioContextConstructor();
+      await audioContext.resume();
+      microphoneSource = audioContext.createMediaStreamSource(microphoneStream);
+      sampleProcessor = audioContext.createScriptProcessor(4096, 1, 1);
+      mutedOutput = audioContext.createGain();
+      mutedOutput.gain.value = 0;
+      recordingSamples = [];
+      totalSamples = 0;
       recordingFailed = false;
-      mediaRecorder.addEventListener("dataavailable", (event) => {
-        if (event.data.size) recordingChunks.push(event.data);
-      });
-      mediaRecorder.addEventListener("error", () => {
-        recordingFailed = true;
-        setError("The recording stopped unexpectedly. Please try again.");
-        stopRecording();
-      });
-      mediaRecorder.addEventListener("stop", () => {
-        if (recordingTimer) {
-          window.clearInterval(recordingTimer);
-          recordingTimer = null;
-        }
-        if (recordingStopTimer) {
-          window.clearTimeout(recordingStopTimer);
-          recordingStopTimer = null;
-        }
-        releaseMicrophone();
-        recordButton.hidden = false;
-        recordButton.disabled = false;
-        stopButton.hidden = true;
-        audioTimer.hidden = true;
-        if (recordingFailed || !recordingChunks.length) {
-          if (!recordingFailed) setError("No sound was recorded. Please try again.");
-          audioStatus.textContent = "Recording not saved.";
-          return;
-        }
-
-        const type = mediaRecorder.mimeType || recordingChunks[0].type || "audio/webm";
-        const blob = new Blob(recordingChunks, { type });
-        if (blob.size > maxBytes) {
-          setError("Audio must be 10 MB or smaller. Please record a shorter sound.");
-          audioStatus.textContent = "Recording not saved.";
-          return;
-        }
-        const extension = fileExtensionForType(type.toLowerCase());
-        const recordedFile = new File([blob], `bird-recording-${Date.now()}.${extension}`, { type });
-        try {
-          const transfer = new DataTransfer();
-          transfer.items.add(recordedFile);
-          recordedInput.files = transfer.files;
-        } catch (_error) {
-          setError("This browser could not attach the recording. Please choose an audio file instead.");
-          audioStatus.textContent = "Recording not saved.";
-          return;
-        }
-        showPreview(recordedFile);
-        audioStatus.textContent = "Recording ready to save. Use playback to check it first.";
-      });
-      mediaRecorder.start(250);
+      isRecording = true;
+      sampleProcessor.onaudioprocess = (event) => {
+        if (!isRecording) return;
+        const samples = new Float32Array(event.inputBuffer.getChannelData(0));
+        recordingSamples.push(samples);
+        totalSamples += samples.length;
+      };
+      microphoneSource.connect(sampleProcessor);
+      sampleProcessor.connect(mutedOutput);
+      mutedOutput.connect(audioContext.destination);
       recordingStartedAt = Date.now();
       recordButton.hidden = true;
       stopButton.hidden = false;
@@ -332,6 +377,10 @@ if (audioRecorder) {
       recordingStopTimer = window.setTimeout(stopRecording, maxSeconds * 1000);
     } catch (error) {
       releaseMicrophone();
+      if (audioContext) {
+        audioContext.close().catch(() => {});
+        audioContext = null;
+      }
       recordButton.disabled = false;
       audioStatus.textContent = "Recording not started.";
       setError(recordingErrorMessage(error));
@@ -342,7 +391,6 @@ if (audioRecorder) {
   window.addEventListener("pagehide", () => {
     if (recordingTimer) window.clearInterval(recordingTimer);
     if (recordingStopTimer) window.clearTimeout(recordingStopTimer);
-    if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
-    releaseMicrophone();
+    if (isRecording) stopRecording();
   });
 }

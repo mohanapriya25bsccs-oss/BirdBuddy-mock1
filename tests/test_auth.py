@@ -13,6 +13,8 @@ from itsdangerous import URLSafeTimedSerializer
 
 import app as birdbuddy_app
 from app import (
+    BirdAudioIdentificationError,
+    BirdFavorite,
     BirdIdentificationError,
     BirdProfile,
     MAX_AUDIO_SIZE,
@@ -230,6 +232,7 @@ def test_init_db_adds_name_to_an_existing_user_table(app):
         assert sighting.photo_filename is None
         assert sighting.audio_filename is None
         assert sighting.identification_label is None
+        assert sighting.audio_detections is None
         assert sighting.confidence_score is None
         assert sighting.scientific_name is None
 
@@ -522,7 +525,8 @@ def test_sighting_photo_is_validated_stored_and_private(monkeypatch, client, app
     assert other_client.get(f"/sightings/{sighting_id}/photo").status_code == 404
 
 
-def test_audio_recording_upload_is_saved_playable_and_private(client, app):
+def test_audio_recording_upload_is_saved_playable_and_private(client, app, monkeypatch):
+    monkeypatch.setattr(birdbuddy_app, "_identify_bird_audio", lambda _path: [])
     client.post(
         "/login",
         data={"email": "bird@example.com", "password": "a-strong-test-password"},
@@ -539,6 +543,7 @@ def test_audio_recording_upload_is_saved_playable_and_private(client, app):
         )
         assert sighting is not None
         assert sighting.audio_filename.endswith(".wav")
+        assert sighting.audio_detections == "[]"
         sighting_id = sighting.id
         audio_path = os.path.join(app.instance_path, "uploads", sighting.audio_filename)
         assert os.path.isfile(audio_path)
@@ -552,6 +557,7 @@ def test_audio_recording_upload_is_saved_playable_and_private(client, app):
     dashboard = client.get("/dashboard")
     assert f"/sightings/{sighting_id}/audio".encode() in dashboard.data
     assert b"Your bird sound recording has been saved." in dashboard.data
+    assert b"BirdNET analyzed this recording but found no bird detections." in dashboard.data
 
     with app.app_context():
         other_user = User(
@@ -594,6 +600,103 @@ def test_sighting_rejects_invalid_and_oversized_audio(client, app):
     assert b"Audio must be 10 MB or smaller." in oversized_response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Sighting.id))) == 0
+
+
+def test_birdnet_audio_predictions_aggregate_species_and_keep_top_score(monkeypatch):
+    class Prediction:
+        unprocessable_inputs = []
+
+        def to_dataframe(self):
+            return self
+
+        def to_dict(self, orient):
+            assert orient == "records"
+            return [
+                {
+                    "species_name": "Turdus migratorius_American Robin",
+                    "confidence": 0.42,
+                    "start_time": 0.0,
+                    "end_time": 3.0,
+                },
+                {
+                    "species_name": "Turdus migratorius_American Robin",
+                    "confidence": 0.81,
+                    "start_time": 3.0,
+                    "end_time": 6.0,
+                },
+                {
+                    "species_name": "Cyanocitta cristata_Blue Jay",
+                    "confidence": 0.67,
+                    "start_time": 6.0,
+                    "end_time": 9.0,
+                },
+            ]
+
+    class Model:
+        def predict(self, path, **options):
+            assert path == "recording.wav"
+            assert options == {"n_producers": 1, "n_workers": 1, "top_k": None}
+            return Prediction()
+
+    monkeypatch.setattr(birdbuddy_app, "_load_bird_audio_model", lambda: Model())
+
+    detections = birdbuddy_app._run_birdnet_audio_prediction("recording.wav")
+
+    assert [detection["common_name"] for detection in detections] == [
+        "American Robin",
+        "Blue Jay",
+    ]
+    assert detections[0]["score"] == 0.81
+    assert detections[0]["start_time"] == 3.0
+    assert detections[0]["end_time"] == 6.0
+
+
+def test_birdnet_successful_empty_result_is_distinct_from_failure(monkeypatch):
+    class Prediction:
+        unprocessable_inputs = []
+
+        def to_dataframe(self):
+            return self
+
+        def to_dict(self, orient):
+            return []
+
+    class Model:
+        def predict(self, _path, **_options):
+            return Prediction()
+
+    monkeypatch.setattr(birdbuddy_app, "_load_bird_audio_model", lambda: Model())
+
+    assert birdbuddy_app._run_birdnet_audio_prediction("silent.wav") == []
+
+
+def test_audio_inference_failure_saves_recording_without_fake_detections(
+    client, app, monkeypatch
+):
+    def fail_identification(_path):
+        raise BirdAudioIdentificationError("BirdNET is temporarily unavailable.")
+
+    monkeypatch.setattr(birdbuddy_app, "_identify_bird_audio", fail_identification)
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+
+    response = client.post(
+        "/sightings",
+        data={"gallery_audio": (_wav_recording(), "garden.wav")},
+        follow_redirects=True,
+    )
+
+    assert response.status_code == 200
+    assert b"BirdNET is temporarily unavailable." in response.data
+    assert b"BirdNET analyzed this recording but found no bird detections." not in response.data
+    with app.app_context():
+        sighting = db.session.scalar(
+            db.select(Sighting).where(Sighting.audio_filename.is_not(None))
+        )
+        assert sighting is not None
+        assert sighting.audio_detections is None
 
 
 def test_sighting_species_comes_from_model_prediction(monkeypatch, client, app):
@@ -844,6 +947,82 @@ def test_bird_library_lists_only_the_signed_in_users_species(client, app):
     assert b"Blue jay" not in response.data
     assert b"/birds/robin" in response.data
     assert client.get("/birds/blue%20jay").status_code == 404
+
+
+def test_audio_favorite_matches_are_private_to_each_user(client, app):
+    with app.app_context():
+        other_user = User(
+            name="Other watcher",
+            email="other@example.com",
+            password_hash=generate_password_hash("another-strong-password"),
+        )
+        db.session.add(other_user)
+        db.session.flush()
+        db.session.add_all(
+            [
+                Sighting(
+                    user_id=1,
+                    species="American Robin",
+                    audio_filename="owner.wav",
+                    audio_detections=(
+                        '[{"common_name":"American Robin",'
+                        '"scientific_name":"Turdus migratorius",'
+                        '"score":0.82,"start_time":0.0,"end_time":3.0}]'
+                    ),
+                ),
+                Sighting(
+                    user_id=other_user.id,
+                    species="American Robin",
+                    audio_filename="other.wav",
+                    audio_detections=(
+                        '[{"common_name":"American Robin",'
+                        '"scientific_name":"Turdus migratorius",'
+                        '"score":0.82,"start_time":0.0,"end_time":3.0}]'
+                    ),
+                ),
+                BirdFavorite(
+                    user_id=1,
+                    species_key="american robin",
+                    common_name="American Robin",
+                ),
+            ]
+        )
+        other_user_id = other_user.id
+        db.session.commit()
+
+    client.post(
+        "/login",
+        data={"email": "bird@example.com", "password": "a-strong-test-password"},
+    )
+    owner_history = client.get("/identification-history")
+    owner_library = client.get("/birds")
+    assert b"Your favorite" in owner_history.data
+    assert b"BirdNET score: 0.820" in owner_history.data
+    assert b"aria-pressed=\"true\"" in owner_library.data
+
+    other_client = app.test_client()
+    other_client.post(
+        "/login",
+        data={"email": "other@example.com", "password": "another-strong-password"},
+    )
+    other_history = other_client.get("/identification-history")
+    other_library = other_client.get("/birds")
+    assert b"Your favorite" not in other_history.data
+    assert b"Add favorite" in other_library.data
+
+    added = other_client.post(
+        "/birds/American%20Robin/favorite",
+        data={"action": "add", "return_to": "library"},
+    )
+    assert added.status_code == 302
+    with app.app_context():
+        favorites = db.session.scalars(
+            db.select(BirdFavorite).order_by(BirdFavorite.user_id)
+        ).all()
+        assert [(favorite.user_id, favorite.species_key) for favorite in favorites] == [
+            (1, "american robin"),
+            (other_user_id, "american robin"),
+        ]
 
 
 def test_bird_library_search_matches_names_scientific_names_and_habitat(

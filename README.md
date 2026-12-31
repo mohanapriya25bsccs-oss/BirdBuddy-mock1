@@ -7,7 +7,7 @@ white palette.
 
 ## Requirements
 
-- Python 3.10 through 3.14
+- Python 3.11 through 3.14
 - pip
 
 ## Run locally
@@ -60,15 +60,18 @@ the dashboard previews it before saving. Photos are limited to 5 MB, validated
 as images on the server, stored privately, and only served to their owner.
 New databases get the `sighting` table through `flask --app app init-db`.
 Existing databases should rerun that command to add the photo and identification
-columns, the audio attachment column, and the cached bird-profile table. Empty
-dashboards show guidance instead of sample data.
+columns, audio result data, and the cached bird-profile table. Empty dashboards
+show guidance instead of sample data.
 
-The sighting form accepts WAV, MP3, OGG, M4A, AAC, FLAC, and WebM audio files up
-to 10 MB, or records a sound through the browser microphone for up to 30 seconds.
-The browser asks for microphone permission, provides playback before saving,
-and reports denied or unavailable microphone access. Saved audio stays private
-to its owner and can be played from recent activity. Sound recordings are saved
-with the sighting; BirdBuddy does not identify audio yet.
+The sighting form accepts WAV, MP3, OGG, FLAC, and AIFF files up to 10 MB, or
+records a sound as WAV through the browser microphone for up to 30 seconds. The
+browser asks for microphone permission, provides playback before saving, and
+reports denied or unavailable microphone access. Saved audio stays private to
+its owner and can be played from recent activity and identification history.
+BirdNET 3.0 ONNX analysis runs locally on the application server, so recordings
+are not sent to an inference API. Its first use downloads the model files
+(about 345 MB). BirdNET scores are model scores, not probabilities. Successful
+empty results are shown separately from analysis failures.
 
 ### Bird identification
 
@@ -88,11 +91,10 @@ incorrect.
 ### Identification history
 
 The authenticated Identification History page lists the signed-in user's saved
-photo results, including the uploaded photo, model result, confidence, and
-available source details. Photo uploads that did not produce an identification
-are shown as such rather than assigned a guessed result. Deleting a history
-entry deletes its associated sighting and private media. Sound recording is
-available, but sound identification is not yet supported.
+photo and audio results. Photo uploads that did not produce an identification
+are shown as such rather than assigned a guessed result. Audio shows BirdNET's
+species detections, scientific names, model scores, and saved recording.
+Deleting a history entry deletes its associated sighting and private media.
 
 ## Bird library
 
@@ -104,7 +106,8 @@ taken only from matching Wikipedia article sections; missing sections display
 **Not available**. Pages link to their Wikipedia article and include attribution
 to the CC BY-SA 4.0 license. Failed lookups are reported, and search results
 indicate when they may be incomplete rather than replacing missing details with
-generated text.
+generated text. Users can privately star birds in their own library; matching
+BirdNET detections are marked as favorites without hiding other detections.
 
 ## Configuration
 
